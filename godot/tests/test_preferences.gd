@@ -64,6 +64,18 @@ func exercise() -> void:
 	await process_frame
 	press_option(scene,"Settings")
 	check(scene.overlay.get_meta("settings_root","") == "setup" and not scene.has_active_run,"New players can open settings before starting a run")
+	for frame in range(5): await process_frame
+	if scene._desktop_display():
+		var scroll: ScrollContainer = scene.overlay.find_children("*","ScrollContainer",true,false)[0]
+		check(not scroll.get_v_scroll_bar().visible,"The complete settings menu fits on a 1280 × 800 Deck screen")
+		for item in scroll.find_children("*","Button",true,false):
+			var control := item as Button
+			if not control.has_meta("window_resolution_step"): continue
+			var font := control.get_theme_font("font")
+			var text_width := font.get_string_size(control.text,HORIZONTAL_ALIGNMENT_LEFT,-1,control.get_theme_font_size("font_size")).x
+			var padding := control.get_theme_stylebox("disabled").get_minimum_size().x
+			check(control.disabled and control.size.x >= text_width + padding,"Disabled resolution button shows its full label: " + control.text)
+			check(scroll.get_global_rect().encloses(control.get_global_rect()),"Resolution button stays inside the settings panel: " + control.text)
 	press_option(scene,"Exclusive fullscreen")
 	check(store.read_settings().display_mode == "fullscreen","Fullscreen is saved when chosen")
 	var fullscreen_shortcut := InputEventKey.new()

@@ -54,6 +54,17 @@ func exercise() -> void:
 		for item in scene.overlay.find_children("*","HSlider",true,false):
 			sliders[item.get_meta("audio_slider","")] = item
 		check(sliders.size() == 3 and sliders.has_all(["master","music","effects"]),"Audio shows one slider for each independent channel")
+		var audio_scroll: ScrollContainer = scene.overlay.find_children("*","ScrollContainer",true,false)[0]
+		var audio_bounds := audio_scroll.get_global_rect()
+		check(not audio_scroll.get_v_scroll_bar().visible,"All three channels and the Done button fit at " + str(size))
+		check(audio_bounds.encloses(control("audio:done").get_global_rect()),"Done fits before scrolling at " + str(size))
+		for item in scene.overlay.find_children("*","Label",true,false):
+			var value_label := item as Label
+			if not value_label.has_meta("audio_value"): continue
+			var font := value_label.get_theme_font("font")
+			var text_width := font.get_string_size("100%",HORIZONTAL_ALIGNMENT_LEFT,-1,value_label.get_theme_font_size("font_size")).x
+			check(value_label.size.x >= text_width and value_label.get_line_count() == 1,"Volume percentage fits on one line at " + str(size))
+			check(audio_bounds.encloses(value_label.get_global_rect()),"Volume percentage is clear of the scroll edge at " + str(size))
 		if sliders.has("music"):
 			var music_slider: HSlider = sliders.music
 			music_slider.drag_started.emit()

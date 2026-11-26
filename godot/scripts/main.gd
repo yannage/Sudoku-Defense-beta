@@ -709,12 +709,12 @@ func _style_modal_tree(node: Node) -> void:
 		if not node.has_meta("base_font"): node.set_meta("base_font",node.get_theme_font_size("font_size"))
 		var base: int = node.get_meta("base_font")
 		_font(node,maxi(21,int(base*1.35)) if portrait_layout else base)
-		if node is Label: node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		if node is Label and not node.has_meta("modal_fit_text"): node.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		if node is Button:
 			var base_height: float = float(node.get_meta("menu_height",46))
 			node.custom_minimum_size.y = maxf(64,base_height) if portrait_layout else base_height
 			if node.has_meta("menu_keypad"): node.custom_minimum_size.x = 128 if portrait_layout else 88
-			node.clip_text = true
+			node.clip_text = not node.has_meta("modal_fit_text")
 		if node is LineEdit: node.custom_minimum_size.y = 60 if portrait_layout else 36
 	for child in node.get_children(): _style_modal_tree(child)
 
@@ -1479,12 +1479,18 @@ func _refresh_display_settings() -> void:
 			value.text = "Select a size. Large windows fit to the usable screen." if display_mode == "windowed" else "Switch to Windowed to change size. Fullscreen uses the desktop resolution."
 
 func _show_settings(from_setup: bool) -> void:
-	var box := _modal(600,640)
+	var box := _modal(680,744)
+	box.add_theme_constant_override("separation",6)
 	var origin := "setup" if from_setup else "pause"
 	overlay.set_meta("settings_root",origin)
-	box.add_child(label("Settings",28,WHITE))
+	var heading := HBoxContainer.new()
+	box.add_child(heading)
+	var title := label("Settings",28,WHITE)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	heading.add_child(title)
 	var back := button("Back",_close_overlay)
-	box.add_child(back)
+	back.custom_minimum_size.x = 100
+	heading.add_child(back)
 	if _desktop_display():
 		box.add_child(label("DISPLAY MODE",14,MINT))
 		var group := ButtonGroup.new()
@@ -1505,16 +1511,21 @@ func _show_settings(from_setup: bool) -> void:
 		box.add_child(sizes)
 		var smaller := button("Previous",_cycle_window_resolution.bind(-1))
 		smaller.set_meta("window_resolution_step",true)
+		smaller.set_meta("modal_fit_text",true)
 		smaller.set_meta("focus_id","display:resolution:previous")
+		smaller.custom_minimum_size.x = 104
 		sizes.add_child(smaller)
 		var resolution := label("",18,WHITE)
 		resolution.set_meta("window_resolution_value",true)
+		resolution.set_meta("modal_fit_text",true)
 		resolution.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		resolution.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		sizes.add_child(resolution)
 		var larger := button("Next",_cycle_window_resolution.bind(1))
 		larger.set_meta("window_resolution_step",true)
+		larger.set_meta("modal_fit_text",true)
 		larger.set_meta("focus_id","display:resolution:next")
+		larger.custom_minimum_size.x = 104
 		sizes.add_child(larger)
 		var resolution_help := label("",14,MUTED)
 		resolution_help.set_meta("window_resolution_hint",true)
@@ -1636,7 +1647,8 @@ func _controller_hint(text: String) -> String:
 	return result + text.substr(offset)
 
 func _show_audio_settings(settings_return: String = "") -> void:
-	var box := _modal(540,568)
+	var box := _modal(620,530)
+	box.add_theme_constant_override("separation",10)
 	overlay.set_meta("audio_settings",true)
 	overlay.set_meta("settings_return",settings_return)
 	box.add_child(label("AUDIO",26,MINT))
@@ -1644,17 +1656,24 @@ func _show_audio_settings(settings_return: String = "") -> void:
 	var first_control: Button
 	for channel in ["master","music","effects"]:
 		var key: String = channel
+		var volume_control := VBoxContainer.new()
+		volume_control.add_theme_constant_override("separation",4)
+		box.add_child(volume_control)
 		var heading := HBoxContainer.new()
-		box.add_child(heading)
+		heading.add_theme_constant_override("separation",12)
+		volume_control.add_child(heading)
 		var channel_label := label("Sound effects" if key == "effects" else key.capitalize(),18,WHITE)
 		channel_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		heading.add_child(channel_label)
 		var value_label := label("%d%%" % roundi(_audio_level(key)*100.0),18,MINT)
 		value_label.set_meta("audio_value",key)
+		value_label.set_meta("modal_fit_text",true)
+		value_label.custom_minimum_size.x = 64
+		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		heading.add_child(value_label)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation",12)
-		box.add_child(row)
+		volume_control.add_child(row)
 		var slider := HSlider.new()
 		slider.min_value = 0.0
 		slider.max_value = 1.0
