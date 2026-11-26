@@ -52,6 +52,8 @@ var master_volume := 0.85
 var music_volume := 1.0
 var effects_volume := 1.0
 var display_mode := "borderless"
+var window_resolution := "auto"
+var _display_revision := 0
 var reduced_motion := false
 var board_notes := true
 var auto_open_chests := false
@@ -153,6 +155,7 @@ func _ready() -> void:
 	music_volume = settings.music_volume
 	effects_volume = settings.effects_volume
 	display_mode = settings.display_mode
+	window_resolution = settings.window_resolution
 	# Only the standalone game owns the host window's launch mode.
 	if get_tree().current_scene == self:
 		_apply_display_mode()
@@ -1419,23 +1422,61 @@ func _save_preferences() -> void:
 func _current_preferences(bindings: Dictionary) -> Dictionary:
 	return {"muted": muted, "reduced_motion": reduced_motion, "board_notes": board_notes, "auto_open_chests": auto_open_chests,
 		"master_volume": master_volume, "music_volume": music_volume, "effects_volume": effects_volume,
-		"controller_bindings": bindings, "display_mode": display_mode}
+		"controller_bindings": bindings, "display_mode": display_mode, "window_resolution": window_resolution}
 
 func _desktop_display() -> bool:
 	return OS.has_feature("windows") or OS.has_feature("linux") or OS.has_feature("macos")
 
 func _apply_display_mode() -> void:
-	if _desktop_display() and DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_mode(PreferencesScript.DISPLAY_MODES[display_mode])
+	if not _desktop_display() or DisplayServer.get_name() == "headless": return
+	_display_revision += 1
+	DisplayServer.window_set_mode(PreferencesScript.DISPLAY_MODES[display_mode])
+	if display_mode == "windowed": _apply_window_size(_display_revision)
+
+func _apply_window_size(revision: int) -> void:
+	# Give the window manager time to restore the decorated window.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if revision != _display_revision or display_mode != "windowed" or not is_inside_tree(): return
+	if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_WINDOWED: return
+	var screen := DisplayServer.window_get_current_screen()
+	var usable := DisplayServer.screen_get_usable_rect(screen)
+	if usable.size.x <= 24 or usable.size.y <= 64: return
+	var default_size := Vector2i(
+		int(ProjectSettings.get_setting("display/window/size/window_width_override",1280)),
+		int(ProjectSettings.get_setting("display/window/size/window_height_override",800)))
+	var wanted: Vector2i = PreferencesScript.window_size_for(window_resolution,usable.size,default_size)
+	DisplayServer.window_set_size(wanted)
+	DisplayServer.window_set_position(usable.position + (usable.size-wanted)/2)
 
 func _set_display_mode(mode: String) -> void:
+	if not PreferencesScript.DISPLAY_MODES.has(mode): return
 	display_mode = mode
 	_apply_display_mode()
 	_save_preferences()
-	if is_instance_valid(overlay) and overlay.has_meta("settings_root"):
-		for option in overlay.find_children("*","Button",true,false):
-			if option.has_meta("display_mode"):
-				option.set_pressed_no_signal(option.get_meta("display_mode") == display_mode)
+	_refresh_display_settings()
+
+func _cycle_window_resolution(direction: int) -> void:
+	if display_mode != "windowed": return
+	var options := PreferencesScript.WINDOW_RESOLUTIONS.keys()
+	window_resolution = str(options[posmod(options.find(window_resolution) + direction,options.size())])
+	if _desktop_display() and DisplayServer.get_name() != "headless":
+		_display_revision += 1
+		_apply_window_size(_display_revision)
+	_save_preferences()
+	_refresh_display_settings()
+
+func _refresh_display_settings() -> void:
+	if not is_instance_valid(overlay) or not overlay.has_meta("settings_root"): return
+	for option in overlay.find_children("*","Button",true,false):
+		if option.has_meta("display_mode"):
+			option.set_pressed_no_signal(option.get_meta("display_mode") == display_mode)
+		if option.has_meta("window_resolution_step"): option.disabled = display_mode != "windowed"
+	for value in overlay.find_children("*","Label",true,false):
+		if value.has_meta("window_resolution_value"):
+			value.text = "Auto" if window_resolution == "auto" else window_resolution.replace("x"," × ")
+		if value.has_meta("window_resolution_hint"):
+			value.text = "Select a size. Large windows fit to the usable screen." if display_mode == "windowed" else "Switch to Windowed to change size. Fullscreen uses the desktop resolution."
 
 func _show_settings(from_setup: bool) -> void:
 	var box := _modal(600,640)
@@ -1458,18 +1499,40 @@ func _show_settings(from_setup: bool) -> void:
 			option.button_pressed = mode == display_mode
 			option.pressed.connect(_set_display_mode.bind(mode))
 			box.add_child(option)
+		box.add_child(label("WINDOW RESOLUTION",14,MINT))
+		var sizes := HBoxContainer.new()
+		sizes.add_theme_constant_override("separation",10)
+		box.add_child(sizes)
+		var smaller := button("Previous",_cycle_window_resolution.bind(-1))
+		smaller.set_meta("window_resolution_step",true)
+		smaller.set_meta("focus_id","display:resolution:previous")
+		sizes.add_child(smaller)
+		var resolution := label("",18,WHITE)
+		resolution.set_meta("window_resolution_value",true)
+		resolution.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		resolution.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sizes.add_child(resolution)
+		var larger := button("Next",_cycle_window_resolution.bind(1))
+		larger.set_meta("window_resolution_step",true)
+		larger.set_meta("focus_id","display:resolution:next")
+		sizes.add_child(larger)
+		var resolution_help := label("",14,MUTED)
+		resolution_help.set_meta("window_resolution_hint",true)
+		resolution_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(resolution_help)
+		_refresh_display_settings()
 	box.add_child(button("Audio settings",_show_audio_settings.bind(origin)))
 	box.add_child(button("Controller mapping",_show_controller_settings.bind(origin)))
 	_add_preference_buttons(box)
 	back.grab_focus()
 
-func _set_audio_level(channel: String, value: float) -> void:
+func _set_audio_level(channel: String, value: float, persist: bool = true) -> void:
 	value = clampf(snappedf(value, 0.05), 0.0, 1.0)
 	match channel:
 		"master": master_volume = value; sound.set_volume(value)
 		"music": music_volume = value; sound.set_music_volume(value)
 		"effects": effects_volume = value; sound.set_effects_volume(value)
-	_save_preferences()
+	if persist: _save_preferences()
 
 func _audio_level(channel: String) -> float:
 	return master_volume if channel == "master" else (music_volume if channel == "music" else effects_volume)
@@ -1581,29 +1644,50 @@ func _show_audio_settings(settings_return: String = "") -> void:
 	var first_control: Button
 	for channel in ["master","music","effects"]:
 		var key: String = channel
-		box.add_child(label(key.capitalize(),18,WHITE))
+		var heading := HBoxContainer.new()
+		box.add_child(heading)
+		var channel_label := label("Sound effects" if key == "effects" else key.capitalize(),18,WHITE)
+		channel_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		heading.add_child(channel_label)
+		var value_label := label("%d%%" % roundi(_audio_level(key)*100.0),18,MINT)
+		value_label.set_meta("audio_value",key)
+		heading.add_child(value_label)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation",12)
 		box.add_child(row)
-		var value_label := label("%d%%" % roundi(_audio_level(key)*100.0),22,MINT)
-		value_label.set_meta("audio_value",key)
-		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var lower := button("- 5%",func():
-			_set_audio_level(key,_audio_level(key)-0.05)
+		var slider := HSlider.new()
+		slider.min_value = 0.0
+		slider.max_value = 1.0
+		slider.step = 0.05
+		slider.value = _audio_level(key)
+		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slider.custom_minimum_size = Vector2(60,32)
+		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		# Buttons retain existing keyboard/Deck focus. Pointer users can drag the slider.
+		slider.focus_mode = Control.FOCUS_NONE
+		slider.scrollable = false
+		slider.set_meta("audio_slider",key)
+		slider.tooltip_text = channel_label.text + " volume"
+		slider.value_changed.connect(func(value: float):
+			_set_audio_level(key,value,not bool(slider.get_meta("dragging",false)))
 			value_label.text = "%d%%" % roundi(_audio_level(key)*100.0)
 		)
+		slider.drag_started.connect(func(): slider.set_meta("dragging",true))
+		slider.drag_ended.connect(func(_changed: bool):
+			slider.set_meta("dragging",false)
+			_save_preferences()
+		)
+		var lower := button("−",func(): slider.value = _audio_level(key)-0.05)
 		lower.set_meta("focus_id","audio:" + key + ":lower")
-		lower.custom_minimum_size.x = 90
+		lower.tooltip_text = "Lower " + channel_label.text.to_lower() + " volume by 5%"
+		lower.custom_minimum_size.x = 64
 		if key == "master": first_control = lower
 		row.add_child(lower)
-		row.add_child(value_label)
-		var higher := button("+ 5%",func():
-			_set_audio_level(key,_audio_level(key)+0.05)
-			value_label.text = "%d%%" % roundi(_audio_level(key)*100.0)
-		)
+		row.add_child(slider)
+		var higher := button("+",func(): slider.value = _audio_level(key)+0.05)
 		higher.set_meta("focus_id","audio:" + key + ":higher")
-		higher.custom_minimum_size.x = 90
+		higher.tooltip_text = "Raise " + channel_label.text.to_lower() + " volume by 5%"
+		higher.custom_minimum_size.x = 64
 		row.add_child(higher)
 		# Full-width rows below can win Godot's geometric focus heuristic.
 		# Keep left/right explicitly within the current volume control.
@@ -1769,6 +1853,7 @@ func _close_overlay() -> void:
 	if is_instance_valid(overlay) and overlay.has_meta("settings_root"):
 		_show_menu(overlay.get_meta("settings_root") == "setup")
 		return
+	if is_instance_valid(overlay) and overlay.get_meta("audio_settings",false): _save_preferences()
 	if is_instance_valid(overlay) and not str(overlay.get_meta("settings_return","")).is_empty():
 		_show_settings(overlay.get_meta("settings_return") == "setup")
 		return

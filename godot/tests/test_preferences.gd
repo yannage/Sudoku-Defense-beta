@@ -44,6 +44,9 @@ func exercise() -> void:
 	store.file_path = SETTINGS_PATH
 	check(store.read_settings() == Preferences.DEFAULTS,"Missing settings use safe defaults")
 	check(store.validate({"display_mode":2}).display_mode == "borderless" and store.validate({"display_mode":"bad"}).display_mode == "borderless","Invalid display mode falls back to borderless fullscreen")
+	check(store.validate({"window_resolution":1600}).window_resolution == "auto" and store.validate({"window_resolution":"8000x8000"}).window_resolution == "auto","Invalid resolution retains the safe Auto default")
+	check(Preferences.window_size_for("960x600",Vector2i(1920,1080),Vector2i(1280,800)) == Vector2i(960,600),"A fitting resolution applies at its exact client size")
+	check(Preferences.window_size_for("1920x1080",Vector2i(1280,800),Vector2i(1280,800)) == Vector2i(1256,706),"An oversized preset fits within the working area without changing aspect ratio")
 	write_text(SETTINGS_PATH,"{truncated settings")
 	check(store.read_settings() == Preferences.DEFAULTS,"Malformed settings use defaults without breaking startup")
 	write_text(SETTINGS_PATH,'{"muted":"false","reduced_motion":true,"board_notes":0,"unrelated":true}')
@@ -68,6 +71,13 @@ func exercise() -> void:
 	fullscreen_shortcut.pressed = true
 	scene._unhandled_input(fullscreen_shortcut)
 	check(store.read_settings().display_mode == "windowed","Fullscreen shortcut persists the switch back to a window")
+	press_option(scene,"Next")
+	check(store.read_settings().window_resolution == "960x600","Resolution selection saves the new window size without starting a game")
+	press_option(scene,"Borderless fullscreen")
+	check(store.read_settings().display_mode == "borderless","Borderless mode ignores the saved window-size choice")
+	scene._cycle_window_resolution(1)
+	check(store.read_settings().window_resolution == "960x600","Fullscreen does not overwrite the prior window size")
+	press_option(scene,"Windowed")
 	press_option(scene,"Audio settings")
 	press_option(scene,"Done")
 	check(scene.overlay.get_meta("settings_root","") == "setup","Audio Done returns to the settings panel it was opened from")
@@ -90,6 +100,7 @@ func exercise() -> void:
 	check(not scene.board_notes and scene.hud_nodes.notes.text.ends_with("OFF"),"Notes button changes and displays its persistent state")
 	expected = Preferences.DEFAULTS.duplicate()
 	expected.display_mode = "windowed"
+	expected.window_resolution = "960x600"
 	scene._toggle_auto_open_chests()
 	check(scene.auto_open_chests,"Automatic chest opening can be enabled independently of a run")
 	expected.merge({"muted":true,"reduced_motion":true,"board_notes":false,"auto_open_chests":true},true)
@@ -98,7 +109,7 @@ func exercise() -> void:
 	await process_frame
 	scene = make_scene()
 	await process_frame
-	check(scene.display_mode == "windowed","New scene restores saved windowed mode")
+	check(scene.display_mode == "windowed" and scene.window_resolution == "960x600","New scene restores saved windowed mode and resolution")
 	check(scene.muted and scene.sound.muted,"Fresh launch restores mute to sound playback")
 	check(scene.auto_open_chests,"Fresh launch restores the player's automatic chest preference")
 	check(scene.reduced_motion and scene.world.reduced_motion and scene.dock.reduced_motion,"Fresh launch applies reduced motion before interaction")
@@ -122,7 +133,7 @@ func exercise() -> void:
 	scene._unhandled_input(event)
 	check(not scene.muted and not scene.sound.muted and not store.read_settings().muted,"Keyboard mute shortcut saves through the same path")
 	var run_file: Variant = JSON.parse_string(FileAccess.get_file_as_string(RUN_PATH))
-	check(run_file is Dictionary and not run_file.has("muted") and not run_file.has("reduced_motion") and not run_file.has("board_notes"),"Run save format remains independent of settings")
+	check(run_file is Dictionary and not run_file.has("muted") and not run_file.has("reduced_motion") and not run_file.has("board_notes") and not run_file.has("window_resolution"),"Run save format remains independent of settings")
 	scene.queue_free()
 	await process_frame
 	write_text(SETTINGS_PATH,"broken")

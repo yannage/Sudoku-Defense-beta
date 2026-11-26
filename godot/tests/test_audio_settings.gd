@@ -50,6 +50,31 @@ func exercise() -> void:
 		scene._show_audio_settings()
 		await frames(5)
 		check(root.gui_get_focus_owner() == control("audio:master:lower"),"Audio opens with controller focus on master volume")
+		var sliders: Dictionary = {}
+		for item in scene.overlay.find_children("*","HSlider",true,false):
+			sliders[item.get_meta("audio_slider","")] = item
+		check(sliders.size() == 3 and sliders.has_all(["master","music","effects"]),"Audio shows one slider for each independent channel")
+		if sliders.has("music"):
+			var music_slider: HSlider = sliders.music
+			music_slider.drag_started.emit()
+			music_slider.value = 0.35
+			check(is_equal_approx(scene.music_volume,0.35) and is_equal_approx(scene.sound.music_volume,0.35),"Dragging music updates the live mix")
+			check(is_equal_approx(store.read_settings().music_volume,1.0),"Drag does not repeatedly write settings")
+			music_slider.drag_ended.emit(true)
+			check(is_equal_approx(store.read_settings().music_volume,0.35),"Releasing the slider saves the new level")
+			# Dispatch a real Godot GUI pointer press/release at the middle of the track.
+			for down in [true,false]:
+				var event := InputEventMouseButton.new()
+				event.button_index = MOUSE_BUTTON_LEFT
+				event.pressed = down
+				event.position = music_slider.get_global_rect().get_center()
+				event.global_position = event.position
+				root.push_input(event,true)
+				await frames()
+			check(absf(scene.music_volume-0.5) <= 0.05 and is_equal_approx(store.read_settings().music_volume,scene.music_volume),"Mouse click on the slider follows Godot GUI input and persists")
+			music_slider.value = 1.0
+			check(is_equal_approx(scene.master_volume,0.85) and is_equal_approx(scene.effects_volume,1.0),"Changing music does not alter master or effects")
+
 		await press(JOY_BUTTON_A)
 		check(is_equal_approx(scene.master_volume,0.80) and is_equal_approx(scene.sound.master_volume,0.80),"A lowers master volume once and applies it immediately")
 		check(root.gui_get_focus_owner() == control("audio:master:lower"),"Repeated adjustment keeps focus on the same control")
