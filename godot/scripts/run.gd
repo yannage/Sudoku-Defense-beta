@@ -81,6 +81,8 @@ var seed_value: int = 1
 var board: Array[int] = []
 var solution: Array[int] = []
 var givens: Array[bool] = []
+const CHAIN_RELAY_TOWERS := 3
+var chain_relay_trial := false
 var towers: Dictionary = {}
 var enemies: Array[Dictionary] = []
 var route: Array[Vector2] = []
@@ -229,6 +231,7 @@ func retry_options() -> Dictionary:
 	return options
 
 func new_run(run_seed: int, options: Dictionary = {}) -> void:
+	chain_relay_trial = false
 	seed_value = run_seed
 	rng.seed = run_seed
 	mode = str(options.get("mode", "campaign"))
@@ -983,6 +986,40 @@ func _damage(enemy: Dictionary, amount: float, color: Color, quiet: bool = false
 	if str(enemy.kind) == "boss" or rng.randf() < chance:
 		_add_chest(Loot.roll_rarity(rng,_luck()),enemy.pos)
 
+# Count distinct towers, not modules. Invalid reserve placements cannot relay.
+func chain_relay_count() -> int:
+	if not chain_relay_trial: return 0
+	var count := 0
+	for tower: Dictionary in towers.values():
+		if _is_relay_tower(tower): count += 1
+	return count
+
+func _is_relay_tower(tower: Dictionary) -> bool:
+	if bool(tower.illegal): return false
+	for item: Dictionary in tower.attachments:
+		if item.kind == "electric" and float(item.power) > 0.0: return true
+	return false
+
+func _relay_target(cell: int, origin: Vector2, source_range: float, anchor: Vector2, used: Array[int], reach: float) -> Dictionary:
+	# A relay should extend coverage, not multiply fire at a single choke.
+	if anchor.distance_to(origin) <= source_range or chain_relay_count() < CHAIN_RELAY_TOWERS: return {}
+	var next: Dictionary = {}
+	var nearest := reach
+	for receiver: Dictionary in towers.values():
+		if int(receiver.cell) == cell or not _is_relay_tower(receiver): continue
+		var receiver_pos := cell_position(int(receiver.cell))
+		var receiver_range := float(_stats_for_tower(receiver).range)
+		if anchor.distance_to(receiver_pos) > receiver_range: continue
+		for enemy: Dictionary in enemies:
+			if float(enemy.hp) <= 0.0 or used.has(int(enemy.id)): continue
+			var position: Vector2 = enemy.pos
+			if position.distance_to(receiver_pos) > receiver_range or position.distance_to(origin) <= source_range: continue
+			var distance := position.distance_to(anchor)
+			if distance < nearest or (not next.is_empty() and distance == nearest and int(enemy.id) < int(next.id)):
+				next = enemy
+				nearest = distance
+	return next
+
 func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	var cell: int = int(tower.cell)
 	var origin: Vector2 = cell_position(cell)
@@ -1013,9 +1050,14 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	if electric > 0.0:
 		var last: Dictionary = target
 		var used: Array[int] = [int(target.id)]
+		var reach: float = 1.5+0.06*electric
+		var jump_damage: float = float(stats.damage)*minf(1.0,0.30+0.12*electric)
+		# Direct shield intercepts still behave as before. Do not hit the same
+		# escort again with the bonus if it has already taken the direct hit.
+		var hops := 0
 		for jump in range(mini(7,1+floori(electric))):
 			var next: Dictionary = {}
-			var nearest: float = 1.5+0.06*electric
+			var nearest: float = reach
 			for enemy in enemies:
 				if float(enemy.hp)<=0.0 or used.has(int(enemy.id)): continue
 				var distance: float = (enemy.pos as Vector2).distance_to(last.pos)
@@ -1024,9 +1066,17 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 					next = enemy
 			if next.is_empty(): break
 			_emit("shot", {"pos":last.pos,"target":next.pos,"color":Color("c6a0ff"),"kind":"electric","height":0.25})
-			_damage(next,float(stats.damage)*minf(1.0,0.30+0.12*electric)*pow(0.75,jump),Color("c6a0ff"),false,cell)
+			_damage(next,jump_damage*pow(0.75,jump),Color("c6a0ff"),false,cell)
 			used.append(int(next.id))
 			last = next
+			hops += 1
+		if chain_relay_trial and hops > 0 and _is_relay_tower(tower):
+			if not used.has(int(direct_target.id)): used.append(int(direct_target.id))
+			var relay := _relay_target(cell,origin,float(stats.range),last.pos,used,reach)
+			if not relay.is_empty():
+				var relay_color := Color("9ef8ff")
+				_emit("shot", {"pos":last.pos,"target":relay.pos,"color":relay_color,"kind":"electric","height":0.33,"relay":true})
+				_damage(relay,jump_damage*pow(0.75,hops),relay_color,false,cell)
 	var blast: float = float(effects.get("blast",0.0))
 	if blast > 0.0:
 		var radius: float = minf(2.3,0.65+0.12*blast)

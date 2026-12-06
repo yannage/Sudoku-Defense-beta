@@ -1,6 +1,7 @@
 extends "res://scripts/main.gd"
 
 const DemoGuide = preload("res://demo/demo_guide.gd")
+const TrialLoot = preload("res://scripts/loot.gd")
 const STORE_PAGE := "https://store.steampowered.com/app/3721150/"
 
 func _ready() -> void:
@@ -32,8 +33,8 @@ func _show_menu(initial: bool = false) -> void:
 		return
 	var box := _modal(620,650)
 	box.add_child(label("Sudoku Defense Demo",32,WHITE))
-	box.add_child(label("HARD SIEGE PLAYTEST · CLEANER SOLVE BOARD",14,AMBER))
-	var intro := label("Play one board and defend it. Each correct answer grows a tower and helps shape the enemy route.",18,MUTED)
+	box.add_child(label("HARD SIEGE PLAYTEST · CHAIN RELAY",14,AMBER))
+	var intro := label("Try Hard Siege with a stocked Gear bag. Equip Livewire Crowns on three separate towers to unlock Chain Relay. Spread them along the route for one extra jump.",18,MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
 	var guide := button("Play the guided first wave",_start_demo_guide,true)
@@ -65,6 +66,13 @@ func _start_hard_trial(round_number: int) -> void:
 	run.new_run(1023,{"mode":"freeplay","puzzle_difficulty":"hard","combat_difficulty":"hard","solve_pace":"untimed"})
 	run.round_no = round_number
 	run.max_rounds = round_number
+	run.chain_relay_trial = true
+	# Deterministic, trial-only supply. Use a separate RNG so module grants
+	# don't change combat randomization or campaign loot.
+	var gear_rng := RandomNumberGenerator.new()
+	gear_rng.seed = 55567 + round_number
+	for kind in ["electric","electric","electric","frost","frost","rapid","blast","range","power","venom","gravity","nova"]:
+		run.items.append(TrialLoot.make_item(gear_rng,"uncommon",round_number,run._id(),kind,true))
 	world.setup(run)
 	world.set_selected(-1,0)
 	last_phase = run.phase
