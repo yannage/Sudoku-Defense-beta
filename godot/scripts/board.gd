@@ -709,6 +709,14 @@ func _sync_enemies(dt: float) -> void:
 		var health_material: ShaderMaterial = bar.material_override
 		health_material.set_shader_parameter("fill_ratio",ratio)
 		health_material.set_shader_parameter("fill_color",EnemyHealth.color_for(ratio))
+		var shield: Node3D = entry.get("shield")
+		if shield != null: shield.visible = bool(enemy.get("shield_ready",false))
+		var marker: Node3D = entry.get("blink_marker")
+		if marker != null:
+			marker.visible = bool(enemy.get("blink_ready",false))
+			var landing: Vector2 = run.position_on_route(float(enemy.blink_landing))
+			marker.position = Vector3(landing.x-4.0,0.09,landing.y-4.0)
+			(entry.blink_badge as Node3D).visible = marker.visible
 		var body: Node3D = entry["body"]
 		body.rotation.z = 0.0 if reduced_motion else sin(_clock * 11.0 + float(id)) * 0.035
 	for key: Variant in _enemy_nodes.keys():
@@ -758,7 +766,30 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 	health_material.set_shader_parameter("fill_color",EnemyHealth.color_for(EnemyHealth.ratio(enemy)))
 	bar.material_override = health_material
 	node.add_child(bar)
-	return {"node":node, "body":body, "bar":bar}
+	var shield: Node3D = null
+	if enemy.has("shield_ready"):
+		shield = Node3D.new()
+		shield.name = "EscortShield"
+		body.add_child(shield)
+		shield.visible = bool(enemy.shield_ready)
+		_box(shield,Vector3(0,0.19,0.29),Vector3(0.42,0.23,0.057),Color("176878"),true)
+		_box(shield,Vector3(0,0.28,0.322),Vector3(0.45,0.058,0.04),Color("94f6ff"),true)
+		_box(shield,Vector3(0,0.155,0.322),Vector3(0.25,0.058,0.04),Color("94f6ff"),true)
+		_box(shield,Vector3(0,0.43,0),Vector3(0.12,0.21,0.12),Color("94f6ff"),true)
+	var marker: Node3D = null
+	var badge: Node3D = null
+	if enemy.has("blink_ready"):
+		# Parent the marker to the enemy for lifecycle, not its transform.
+		marker = Node3D.new()
+		marker.top_level = true
+		node.add_child(marker)
+		for edge: float in [-0.29,0.29]:
+			_box(marker,Vector3(edge,0,0),Vector3(0.075,0.06,0.57),Color("deb2ff"),true)
+			_box(marker,Vector3(0,0,edge),Vector3(0.57,0.06,0.075),Color("deb2ff"),true)
+		badge = Node3D.new()
+		body.add_child(badge)
+		_box(badge,Vector3(0,0.46,0),Vector3(0.18,0.16,0.18),Color("deb2ff"),true)
+	return {"node":node, "body":body, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
 
 func _build_route(route: Array, plotting: bool) -> void:
 	_route_markers.clear()
@@ -881,6 +912,13 @@ func play_event(event: Dictionary) -> void:
 			_burst(target3, color, 3, 0.30)
 		"hit":
 			_burst(pos + Vector3(0, 0.23, 0), color, 3, 0.3)
+		"blink":
+			var start: Vector2 = event.origin
+			_ring(Vector3(start.x-4.0,0.12,start.y-4.0),color,0.56,0.38)
+			_ring(pos,color,0.75,0.44)
+		"shield_break":
+			if not reduced_motion: _burst(pos + Vector3(0,0.3,0),color,8,0.6)
+			_ring(pos,color,0.72,0.35)
 		"kill":
 			_burst(pos + Vector3(0, 0.2, 0), Color("f3b883"), 8, 0.85)
 			_burst(pos + Vector3(0, 0.3, 0), Color("b89be8"), 3, 1.2)

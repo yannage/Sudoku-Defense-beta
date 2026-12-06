@@ -558,6 +558,17 @@ func _draw_enemy(enemy: Dictionary) -> void:
 	if kind == "boss":
 		for x: float in [-0.16,0.16]:
 			_enemy_box(pos,Vector3(x,0.52,0),Vector3(0.09,0.25,0.09),Color("f6d5ff"),size,angle)
+	if bool(enemy.get("shield_ready",false)):
+		_enemy_box(pos,Vector3(0,0.19,0.29),Vector3(0.42,0.23,0.057),Color("176878"),size,angle)
+		_enemy_box(pos,Vector3(0,0.28,0.322),Vector3(0.45,0.058,0.04),Color("94f6ff"),size,angle)
+		_enemy_box(pos,Vector3(0,0.155,0.322),Vector3(0.25,0.058,0.04),Color("94f6ff"),size,angle)
+		_enemy_box(pos,Vector3(0,0.43,0),Vector3(0.12,0.21,0.12),Color("94f6ff"),size,angle)
+	if bool(enemy.get("blink_ready",false)):
+		_enemy_box(pos,Vector3(0,0.46,0),Vector3(0.18,0.16,0.18),Color("deb2ff"),size,angle)
+		var landing: Vector3 = _world_pos(run.position_on_route(float(enemy.blink_landing)),0.10)
+		for edge: float in [-0.29,0.29]:
+			_cube(landing+Vector3(edge,0,0),Vector3(0.075,0.05,0.57),Color("deb2ff"))
+			_cube(landing+Vector3(0,0,edge),Vector3(0.57,0.05,0.075),Color("deb2ff"))
 	if float(enemy.get("slow_time",0.0)) > 0:
 		_enemy_box(pos,Vector3(0,0.42,0),Vector3(0.13,0.10,0.13),Color("a9e7ff"),size,angle)
 	if float(enemy.get("poison_time",0.0)) > 0:
@@ -616,6 +627,12 @@ func play_event(event: Dictionary) -> void:
 					_add_effect({"kind":"ring","pos":Vector2(int(key)%9,int(key)/9),"color":color,"radius":0.62,"life":0.7})
 	elif type == "hit":
 		_burst(pos,color,2,0.28)
+	elif type == "blink":
+		_add_effect({"kind":"ring","pos":event.origin,"color":color,"radius":0.56,"life":0.38})
+		_add_effect({"kind":"ring","pos":pos,"color":color,"radius":0.75,"life":0.44})
+	elif type == "shield_break":
+		if not reduced_motion: _burst(pos,color,8,0.55)
+		_add_effect({"kind":"ring","pos":pos,"color":color,"radius":0.72,"life":0.35})
 	elif type == "kill":
 		_burst(pos,color,10 if str(event.get("kind","")) == "boss" else 6,0.68)
 	elif type == "explosion":

@@ -32,12 +32,15 @@ func _show_menu(initial: bool = false) -> void:
 		return
 	var box := _modal(620,600)
 	box.add_child(label("Sudoku Defense Demo",32,WHITE))
+	box.add_child(label("HARD SIEGE PLAYTEST",14,AMBER))
 	var intro := label("Play one board and defend it. Each correct answer grows a tower and helps shape the enemy route.",18,MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
 	var guide := button("Play the guided first wave",_start_demo_guide,true)
 	box.add_child(guide)
 	box.add_child(button("Play a fresh board without guidance",_start_fresh_board))
+	box.add_child(button("Hard Siege 5 · Shield Escort",_start_hard_trial.bind(5)))
+	box.add_child(button("Hard Siege 10 · Boss Ambush",_start_hard_trial.bind(10)))
 	box.add_child(button("Settings",_show_settings.bind(true)))
 	box.add_child(button("View the full game on Steam",_view_full_game))
 	box.add_child(button("Quit demo",_request_quit))
@@ -50,7 +53,22 @@ func _start_demo_guide() -> void:
 
 func _start_fresh_board() -> void:
 	mode_choice = "freeplay"
+	puzzle_choice = "easy"
+	combat_choice = "easy"
 	_start_run()
+
+func _start_hard_trial(round_number: int) -> void:
+	if round_number not in [5,10]: return
+	_start_run()
+	# Fixed seed and single-wave cap make stacking and spreading comparable.
+	run.new_run(1023,{"mode":"freeplay","puzzle_difficulty":"hard","combat_difficulty":"hard","solve_pace":"untimed"})
+	run.round_no = round_number
+	run.max_rounds = round_number
+	world.setup(run)
+	world.set_selected(-1,0)
+	last_phase = run.phase
+	_refresh()
+	_show_wave_intel()
 
 func _show_pause_menu() -> void:
 	var box := _modal(620,620)

@@ -2136,10 +2136,16 @@ func _show_wave_intel() -> void:
 	summary.set_meta("forecast_total",int(forecast.count))
 	box.add_child(summary)
 	if bool(forecast.boss):
-		var warning := label("BOSS IN THIS WAVE · arrives last",18,AMBER)
+		var warning := label("BOSS IN THIS WAVE · " + ("arrives mid-wave" if bool(forecast.get("boss_early",false)) else "arrives last"),18,AMBER)
 		warning.set_meta("forecast_boss",true)
 		box.add_child(warning)
-	box.add_child(label("Current corruption: %d  ·  Enemy health ×%.2f\nOne enemy arrives every %.2f seconds." % [int(run.corruption),float(forecast.corruption_multiplier),float(forecast.spawn_interval)],16,MUTED))
+	var encounter_note: String = str(forecast.get("encounter_note",""))
+	var timing_note: String = "One enemy arrives every %.2f seconds." % float(forecast.spawn_interval) if encounter_note.is_empty() else "Enemies arrive in groups."
+	box.add_child(label("Current corruption: %d  ·  Enemy health ×%.2f\n%s" % [int(run.corruption),float(forecast.corruption_multiplier),timing_note],16,MUTED))
+	if not encounter_note.is_empty():
+		var encounter_label := label(encounter_note,16,MINT)
+		encounter_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(encounter_label)
 	var back := button("Back to preparation" if run.phase == "prep" else "Back to puzzle",_close_overlay,true)
 	back.set_meta("focus_id","wave:close")
 	back.tooltip_text = _controller_hint("Close wave intel · B / Escape")
@@ -2152,8 +2158,8 @@ func _show_wave_intel() -> void:
 	var route_note := label("Only correct answers during Solve reshape the route. Battle placements keep it fixed. Route length gives enemies more travel time, but coverage determines when towers can fire.",15,MUTED)
 	route_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(route_note)
-	var names := {"grunt":"Grunts","runner":"Runners","swarm":"Swarm","tank":"Tanks","boss":"Boss"}
-	var roles := {"grunt":"Steady pressure on your defenses.","runner":"Fast movers. Cover the route to the exit.","swarm":"Low health. Rapid fire clears them quickly.","tank":"High health. Strongest targeting concentrates fire.","boss":"Heavy health and core damage. Prepare concentrated fire."}
+	var names := {"grunt":"Grunts","runner":"Runners","swarm":"Swarm","tank":"Tanks","shield_escort":"Shield Escort","blink_runner":"Blink Runners","boss":"Boss"}
+	var roles := {"grunt":"Steady pressure on your defenses.","runner":"Fast movers. Cover the route to the exit.","swarm":"Low health. Rapid fire clears them quickly.","tank":"High health. Strongest targeting concentrates fire.","shield_escort":"Draws one nearby ally’s direct hit. Splash bypasses it.","blink_runner":"Jumps once to the violet marker. Frost delays the jump; use downstream coverage.","boss":"Heavy health and core damage. Prepare concentrated fire."}
 	for group: Dictionary in forecast.groups:
 		var card := PanelContainer.new()
 		card.add_theme_stylebox_override("panel",style(PANEL,AMBER if str(group.kind) == "boss" else Color("304955")))
