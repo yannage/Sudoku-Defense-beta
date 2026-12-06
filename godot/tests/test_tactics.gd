@@ -52,10 +52,12 @@ func _plant(run: RefCounted, count: int) -> void:
 func _test_forecasts() -> void:
 	var run = _game()
 	var kinds: Array[String] = ["grunt","runner","swarm","tank","boss"]
-	# Independent snapshots of the pre-0.3.14 tuning catch shared-blueprint drift.
+	# Independent tuning snapshots catch shared-blueprint drift.
 	var difficulty_factors: Dictionary = {
 		"easy":[0.72,0.85,0.85], "medium":[1.0,1.0,1.0], "hard":[1.3,1.1,1.18]
 	}
+	# Rounds 1–10, followed by the round-ten cap. Only Hard changes health.
+	var hard_health_factors: Array[float] = [1.0,1.0,1.05,1.10,1.15,1.17,1.19,1.21,1.23,1.25]
 	var hp_factors: Dictionary = {"grunt":1.0,"runner":0.72,"swarm":0.58,"tank":2.3,"boss":5.0}
 	var speed_factors: Dictionary = {"grunt":0.82,"runner":1.4,"swarm":0.95,"tank":0.57,"boss":0.47}
 	for difficulty: String in difficulty_factors:
@@ -79,6 +81,7 @@ func _test_forecasts() -> void:
 				var multiplier: float = 1.0+corruption*0.075
 				_check(forecast.count == count and forecast.boss == (round_no%5 == 0),"Legacy count and boss cadence: " + label)
 				_check(is_equal_approx(forecast.spawn_interval,maxf(0.35,0.94-stage*0.0105)) and forecast.corruption_multiplier == multiplier,"Interval and corruption multiplier: " + label)
+				var hard_health: float = hard_health_factors[mini(round_no,10)-1] if difficulty == "hard" else 1.0
 				var expected_counts: Dictionary = {}
 				var group_by_kind: Dictionary = {}
 				var last_kind: int = -1
@@ -97,9 +100,11 @@ func _test_forecasts() -> void:
 					expected_counts[kind] = int(expected_counts.get(kind,0))+1
 					run._spawn()
 					var enemy: Dictionary = run.enemies.back()
-					var expected_hp: float = 28.0*(1.0+0.12*stage)*pow(1.025,stage)*float(factors[0])*float(hp_factors[kind])*multiplier
+					var expected_hp: float = 28.0*(1.0+0.12*stage)*pow(1.025,stage)*float(factors[0])*float(hp_factors[kind])*multiplier*hard_health
 					var expected_speed: float = (1.0+minf(0.55,stage*0.011))*float(factors[1])*float(speed_factors[kind])
-					_check(enemy.kind == kind and is_equal_approx(enemy.hp,expected_hp) and is_equal_approx(enemy.speed,expected_speed),"Legacy spawn precedence, health and speed: %s index %d" % [label,index])
+					_check(enemy.kind == kind,"Spawn precedence: %s index %d" % [label,index])
+					_check(is_equal_approx(enemy.hp,expected_hp) and is_equal_approx(enemy.max_hp,expected_hp),"Spawn health: %s index %d" % [label,index])
+					_check(is_equal_approx(enemy.speed,expected_speed),"Spawn speed: %s index %d" % [label,index])
 					_check(group_by_kind.has(enemy.kind),"Every spawned enemy appears in forecast: " + label)
 					if group_by_kind.has(enemy.kind):
 						var group: Dictionary = group_by_kind[enemy.kind]
