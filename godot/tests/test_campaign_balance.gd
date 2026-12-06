@@ -4,21 +4,23 @@ extends SceneTree
 # Uses only in-memory runs and public gameplay actions. No files or user saves.
 const Run = preload("res://scripts/run.gd")
 const SEEDS: Array[int] = [1023, 2046, 4092]
-const POLICIES: Array[String] = ["family_spread", "tower_stack", "power_spread"]
+const POLICIES: Array[String] = ["family_spread", "tower_stack", "power_spread", "one_tower"]
 var checks: int = 0
 var failures: Array[String] = []
 var battle_limit: int = 180
+var module_cap: int = 0
 var observations: Array[Dictionary] = []
 
 func _initialize() -> void:
 	var requested_case: String = ""
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--case="): requested_case = argument.trim_prefix("--case=")
+		if argument.begins_with("--module-cap="): module_cap = maxi(0,int(argument.trim_prefix("--module-cap=")))
 		if argument.begins_with("--battle-limit="): battle_limit = clampi(int(argument.trim_prefix("--battle-limit=")), 30, 600)
 	if not requested_case.is_empty():
 		var fields: PackedStringArray = requested_case.split(",")
 		if fields.size() != 5:
-			push_error("Use --case=seed,combat,policy,placements,puzzle (policy: family_spread/tower_stack/power_spread/starter)")
+			push_error("Use --case=seed,combat,policy,placements,puzzle (policy: family_spread/tower_stack/power_spread/one_tower/starter)")
 			quit(2)
 			return
 		if not fields[0].is_valid_int() or not fields[3].is_valid_int() or int(fields[3]) < 1 or int(fields[3]) > 81 or not ["easy", "medium", "hard"].has(fields[1]) or not ["easy", "medium", "hard"].has(fields[4]) or not (POLICIES.has(fields[2]) or fields[2] == "starter"):
@@ -99,29 +101,42 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 	for stage in range(1, rounds + 1):
 		_plant(run, placements)
 		var cells: Array[int] = _rank_towers(run)
+		var available_modules: int = run.items.filter(func(gear: Dictionary) -> bool: return gear.type == "attachment").size()
 		_equip(run, cells, policy)
 		_spend(run, cells, policy)
 		_repair(run)
+		var equipped_modules: int = 0
+		var highest_tower_level: int = 0
+		for tower: Dictionary in run.towers.values():
+			equipped_modules += tower.attachments.size()
+			highest_tower_level = maxi(highest_tower_level,int(tower.level))
 		_check(run.advance_phase().ok and run.advance_phase().ok, "Solve/prep transitions for %s round %d" % [policy, stage])
 		if stage == 44 and OS.get_cmdline_user_args().has("--control-probe"):
 			_control_probe(run)
 		run.drain_events()
 		var wave_leaks: int = 0
+		var core_before: float = run.health
+		var boss_depth: float = 0.0
 		var used: Array[String] = []
 		for tick in range(battle_limit * 10):
 			if run.phase != "battle": break
 			if float(run.battle_time) >= 5.0 and policy != "starter": _use_boosts(run, used)
 			run.update(0.1)
 			for event: Dictionary in run.drain_events():
-				if str(event.type) == "leak": wave_leaks += 1
+				if str(event.type) == "leak":
+					wave_leaks += 1
+					if event.kind == "boss": boss_depth = 1.0
+			if stage % 5 == 0:
+				for enemy: Dictionary in run.enemies:
+					if enemy.kind == "boss": boss_depth = maxf(boss_depth,float(enemy.progress)/run.route_length)
 		_check(run.phase != "battle", "Wave settles within %d simulated seconds: %s/%s/%d/%d" % [battle_limit, policy, difficulty, seed_value, stage])
 		_check(run.credits >= 0 and run.fragments >= 0, "No overspending")
 		_check_ownership(run)
 		leaks += wave_leaks
 		if wave_leaks > 0 and first_leak == 0: first_leak = stage
 		battles.append(float(run.battle_time))
-		if [1, 5, 10, 25, 50].has(stage) or run.phase == "lost":
-			snapshots.append({"round": stage, "health": run.health, "leaks": wave_leaks, "seconds": snappedf(run.battle_time, 0.1), "credits": run.credits, "families": run.family_levels.slice(1), "power": run.passives.power})
+		if stage == 1 or stage % 5 == 0 or run.phase == "lost":
+			snapshots.append({"round": stage, "health": run.health, "core_before": core_before, "leaks": wave_leaks, "boss_depth": snappedf(boss_depth,0.01), "available_modules": available_modules, "equipped_modules": equipped_modules, "max_tower_level": highest_tower_level, "seconds": snappedf(run.battle_time, 0.1), "credits": run.credits, "families": run.family_levels.slice(1), "power": run.passives.power})
 		if run.phase == "lost" or run.phase == "battle": break
 		cleared += 1
 		_open_earned_chests(run)
@@ -142,7 +157,7 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 	if run.phase == "battle":
 		for enemy: Dictionary in run.enemies:
 			remaining.append({"kind": enemy.kind, "hp": enemy.hp, "max_hp": enemy.max_hp, "progress": enemy.progress, "route_length": run.route_length, "speed": enemy.speed})
-	return {"seed": seed_value, "puzzle": puzzle, "combat": difficulty, "policy": policy, "placement_budget": placements, "cleared": cleared, "attempted": battles.size(), "final_phase": run.phase, "core": run.health, "first_leak": first_leak, "leaks": leaks, "battle_minutes": snappedf(total_time / 60.0, 0.01), "longest_battle_seconds": snappedf(peak_time, 0.1), "snapshots": snapshots, "remaining_enemies": remaining}
+	return {"seed": seed_value, "puzzle": puzzle, "combat": difficulty, "policy": policy, "placement_budget": placements, "module_cap": module_cap, "cleared": cleared, "attempted": battles.size(), "final_phase": run.phase, "core": run.health, "first_leak": first_leak, "leaks": leaks, "battle_minutes": snappedf(total_time / 60.0, 0.01), "longest_battle_seconds": snappedf(peak_time, 0.1), "snapshots": snapshots, "remaining_enemies": remaining}
 
 func _plant(run: RefCounted, count: int) -> void:
 	# A fixed coprime traversal distributes answers over rows and bands without
@@ -169,20 +184,25 @@ func _rank_towers(run: RefCounted) -> Array[int]:
 
 func _equip(run: RefCounted, cells: Array[int], policy: String) -> void:
 	if policy == "starter": return
+	var equipped: int = 0
 	for item: Dictionary in run.items.duplicate():
+		if module_cap > 0 and equipped >= module_cap: break
 		if str(item.type) != "attachment": continue
 		var selected: int = -1
 		var minimum: int = 6
 		for cell in cells:
 			var slots: int = run.towers[cell].attachments.size()
 			if slots >= 5: continue
-			if policy == "tower_stack":
+			if policy in ["tower_stack","one_tower"]:
 				selected = cell
 				break
 			if slots < minimum:
 				minimum = slots
 				selected = cell
-		if selected >= 0: _check(run.equip_item(selected, item.id).ok, "Earned module equips once")
+		if selected >= 0:
+			var ok: bool = run.equip_item(selected, item.id).ok
+			_check(ok, "Earned module equips once")
+			if ok: equipped += 1
 
 func _spend(run: RefCounted, cells: Array[int], policy: String) -> void:
 	if policy == "starter" or policy == "power_spread": return
@@ -195,7 +215,7 @@ func _spend(run: RefCounted, cells: Array[int], policy: String) -> void:
 			_check(run.upgrade_family(family).ok, "Earned credits upgrade family")
 		else:
 			var selected: int = cells[0]
-			for candidate in cells.slice(0, mini(3, cells.size())):
+			for candidate in cells.slice(0, mini(1 if policy == "one_tower" else 3, cells.size())):
 				if run.upgrade_cost(candidate) < run.upgrade_cost(selected): selected = candidate
 			if run.credits < run.upgrade_cost(selected): break
 			_check(run.upgrade_tower(selected).ok, "Earned credits upgrade concentrated towers")

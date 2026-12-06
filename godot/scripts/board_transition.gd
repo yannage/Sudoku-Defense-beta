@@ -12,3 +12,8 @@ static func eased(progress: float) -> float:
 	# The same curve drives orientation, zoom, and palette changes.
 	var t: float = clampf(progress, 0.0, 1.0)
 	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+# The route model still updates after each answer. Only its drawing is hidden.
+static func route_visible(phase: String) -> bool:
+	return phase != "solve"

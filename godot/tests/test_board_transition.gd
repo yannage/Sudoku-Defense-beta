@@ -3,6 +3,7 @@ extends SceneTree
 ## The first/last projected steps catch orientation snaps despite eased position.
 const NativeBoard = preload("res://scripts/board.gd")
 const CanvasBoard = preload("res://scripts/board_canvas.gd")
+const BoardTransition = preload("res://scripts/board_transition.gd")
 const RunScript = preload("res://scripts/run.gd")
 var checks: int = 0
 var failures: int = 0
@@ -125,10 +126,17 @@ func exercise() -> void:
 			board.set_board_rect(area)
 			board.tick(0.0)
 			var label := "%s %s %dfps" % ["canvas" if canvas else "native",str(viewport),fps]
+			var before: Array[Vector2] = model.route.duplicate()
+			var cell: int = model.board.find(0)
+			check(model.place(cell,model.solution[cell]).ok,label+": plant a legal answer")
+			board.tick(0.0)
+			check(not model.recent_moves.is_empty() and before != model.route,label+": answer still changes the underlying route")
+			check(not BoardTransition.route_visible(model.phase) and (canvas or not board._route_root.visible),label+": route stays out of solve after a correct answer")
 			var solve: Array[Vector2] = positions(board)
 			check_endpoint(board,area,label+" solve")
 			var midpoint: Array[Vector2] = transition(board,model,"prep",fps,label+" forward")
 			check_endpoint(board,area,label+" defense")
+			check(BoardTransition.route_visible(model.phase) and (canvas or (board._route_root.visible and board._route_root.get_child_count()>0)),label+": prep displays the route")
 			if not midpoint_reference.is_empty(): check(distance(midpoint,midpoint_reference)<0.05,label+": frame rate does not change the halfway pose")
 			else: midpoint_reference = midpoint
 			var defense: Array[Vector2] = positions(board)
@@ -136,10 +144,12 @@ func exercise() -> void:
 			model.phase = "battle"
 			board.tick(1.0/float(fps))
 			check(distance(defense,positions(board))<0.01,label+": launching combat preserves the defense pose")
+			check(BoardTransition.route_visible(model.phase) and (canvas or board._route_root.visible),label+": combat keeps the route visible")
 			if not canvas: check_combat_shake(board,fps,label)
 			transition(board,model,"solve",fps,label+" return")
 			check(distance(solve,positions(board))<0.05,label+": returning to solve restores the original framing")
 			check_endpoint(board,area,label+" returned solve")
+			check(not BoardTransition.route_visible(model.phase) and (canvas or not board._route_root.visible),label+": next solve hides even cached prep geometry")
 			board.set_reduced_motion(true)
 			model.phase = "prep"
 			for index in range(fps): board.tick(1.0/float(fps))
