@@ -78,19 +78,28 @@ func exercise() -> void:
 	scene._show_menu(true)
 	var shield_button := find_button("Hard Siege 5 · Shield Escort")
 	check(shield_button != null and find_button("Hard Siege 10 · Boss Ambush") != null,"Both Hard encounters are accessible from the demo menu")
-	for trial_round in [5,10]:
-		var name_text: String = "Hard Siege 5 · Shield Escort" if trial_round == 5 else "Hard Siege 10 · Boss Ambush"
+	var trial_names := {5:"Hard Siege 5 · Shield Escort",10:"Hard Siege 10 · Boss Ambush",15:"Hard Siege 15 · Breakthrough"}
+	for trial_round: int in trial_names:
+		var name_text: String = trial_names[trial_round]
 		var trial_button := find_button(name_text)
 		check(trial_button != null,"Trial button exists")
 		if trial_button == null: continue
 		trial_button.pressed.emit()
 		check(scene.run.round_no == trial_round and scene.run.max_rounds == trial_round and scene.run.combat_difficulty == "hard" and scene.run.seed_value == 1023,"Trial is seeded, Hard, and capped at the selected wave")
 		var preview: Dictionary = scene.run.wave_forecast()
-		check(not str(preview.encounter_note).is_empty() and bool(preview.boss_early) == (trial_round == 10),"Encounter forecast matches requested trial")
+		check(not str(preview.encounter_note).is_empty() and bool(preview.boss_early) == (trial_round != 5),"Encounter forecast matches requested trial")
 		check(scene.overlay.has_meta("wave_intel"),"Trial opens Wave Intel before solving")
 		scene._close_overlay()
-		plant_towers(54)
+		plant_towers(7 if trial_round == 15 else 54)
 		scene._advance()
+		if trial_round == 15:
+			check(scene.run.towers.size() == 7,"Round 15 tested with seven actual Sudoku placements")
+			var gear_index := 0
+			for gear: Dictionary in scene.run.items.duplicate():
+				if gear.type != "attachment": continue
+				check(scene.run.equip_item(scene.run.towers.keys()[gear_index],gear.id).ok,"Round 15 uses the demo's available starter attachments")
+				gear_index += 1
+			check(gear_index > 0,"Round 15 actually exercises starter equipment")
 		scene._advance()
 		check(scene.run.phase == "battle","Trial launches through normal prepare flow")
 		finish_wave()
