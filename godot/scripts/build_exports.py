@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from desktop_package import GODOT_NOTICES, LIBRARIES, notice_sources, write_metadata
+from desktop_package import GODOT_NOTICES, LIBRARIES, notice_sources, require_clean_source, write_metadata
 
 PROJECT = Path(__file__).resolve().parents[1]
 EXPECTED_VERSION = "4.7.2"
@@ -229,12 +229,17 @@ def main() -> None:
     downloads.mkdir(parents=True, exist_ok=True)
     # Keep exported data out of subsequent resource scans and native packages.
     (build / ".gdignore").touch()
+    native_packaging = any(target in {"linux", "windows"} for target in args.targets)
+    if native_packaging:
+        require_clean_source(PROJECT)
     bootstrap_extension_cache()
     if not args.skip_import:
         run([args.godot, "--headless", "--path", str(PROJECT), "--editor", "--import", "--quit"], logs / "import.log")
+    if native_packaging:
+        require_clean_source(PROJECT)
     # Exercise the changed input paths first so a regression fails quickly.
     for renderer, flags in [("native", []), ("canvas", ["--", "--canvas-graphics"])]:
-        for script, marker in [("test_deck_focus.gd", "DECK_FOCUS_PASS"), ("test_tower_aim.gd", "TOWER_AIM_PASS")]:
+        for script, marker in [("test_deck_focus.gd", "DECK_FOCUS_PASS"), ("test_tower_aim.gd", "TOWER_AIM_PASS"), ("test_keyboard_number_entry.gd", "KEYBOARD_NUMBER_ENTRY_PASS")]:
             run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/" + script] + flags,
                 logs / f"{renderer}-{script.removesuffix('.gd')}.log", expected=marker)
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_run.gd"], logs / "simulation-tests.log", expected="PASS:")

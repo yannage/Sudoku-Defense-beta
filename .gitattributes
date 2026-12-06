@@ -1,0 +1,3 @@
+# Godot rewrites import metadata with LF even in Windows checkouts.
+godot/**/*.import text eol=lf
+godot/**/*.uid text eol=lf
