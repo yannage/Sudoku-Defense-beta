@@ -65,6 +65,8 @@ func _test_forecasts() -> void:
 			# These two Hard-only plans have dedicated timing, forecast, and resume coverage.
 			if difficulty == "hard" and round_no in [5,10]: continue
 			run.round_no = round_no
+			# Also verify the old Round 15 behavior for saves already in combat.
+			run.phase = "battle" if difficulty == "hard" and round_no == 15 else "prep"
 			for corruption in [0,1,7]:
 				run.corruption = corruption
 				run.enemies.clear()

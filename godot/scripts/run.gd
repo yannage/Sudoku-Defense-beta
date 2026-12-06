@@ -17,6 +17,7 @@ const ENEMY_KINDS: Array[String] = ["grunt", "runner", "swarm", "tank", "boss"]
 const ENCOUNTER_PLAN_V1 := 1
 const ENCOUNTER_PLAN_V2 := 2
 const ENCOUNTER_PLAN_V3 := 3
+const ENCOUNTER_PLAN_V4 := 4
 const BLINK_CHARGE_DISTANCE := 0.9
 const BLINK_MIN_CLEARANCE := 1.75
 const BLINK_COLOR := Color("deb2ff")
@@ -55,6 +56,16 @@ const HARD_ENCOUNTERS_V3 := {
 		"runner_factor":1.88,
 		"escort_factor":1.57,
 		"note":"Two cyan escorts lead fast runner groups. Their shields intercept one direct hit each. Spread fire along the route; frost slows runners and splash still hits the whole group."
+	}
+}
+# Round 15 combines the familiar counters without making the boss a health wall.
+const HARD_ENCOUNTERS_V4 := {
+	15: {
+		"slots":["grunt","grunt","swarm","runner","runner","grunt","tank","shield_escort","boss","grunt","blink_runner","blink_runner","swarm","grunt","grunt","tank","grunt","runner","runner","swarm","grunt","grunt","grunt","grunt"],
+		"delays":{2:0.28,3:0.18,4:1.15,6:0.30,7:0.22,8:0.28,9:0.30,10:0.22,11:1.45,14:0.48,15:0.35,16:0.28,17:0.14,18:1.14},
+		"runner_factor":1.76,
+		"escort_factor":1.19,
+		"note":"A shielded escort and mid-wave boss occupy your front line. Two violet runners then jump to the marked tile, followed by a last rush. Keep coverage beyond the marker; Frost can delay jumps."
 	}
 }
 const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
@@ -800,9 +811,10 @@ func wave_stats() -> Dictionary:
 	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count)),"spawn_interval":maxf(0.35,0.94 - stage*0.0105),"boss":round_no%5 == 0}
 
 func _upcoming_plan_version(total: int) -> int:
-	if combat_difficulty != "hard" or not HARD_ENCOUNTERS.has(round_no): return 0
-	if round_no == 5 and HARD_ENCOUNTERS_V3[5].slots.size() == total: return ENCOUNTER_PLAN_V3
-	return ENCOUNTER_PLAN_V2 if HARD_ENCOUNTERS_V2[round_no].slots.size() == total else 0
+	if combat_difficulty != "hard": return 0
+	if round_no == 15 and not _encounter_for(ENCOUNTER_PLAN_V4,total).is_empty(): return ENCOUNTER_PLAN_V4
+	if round_no == 5 and not _encounter_for(ENCOUNTER_PLAN_V3,total).is_empty(): return ENCOUNTER_PLAN_V3
+	return ENCOUNTER_PLAN_V2 if not _encounter_for(ENCOUNTER_PLAN_V2,total).is_empty() else 0
 
 func _encounter_for(plan_version: int, total: int) -> Dictionary:
 	return _encounter_for_state(plan_version,total,round_no,combat_difficulty)
@@ -814,6 +826,7 @@ func _encounter_for_state(plan_version: int, total: int, round_number: int, diff
 		ENCOUNTER_PLAN_V1: plans = HARD_ENCOUNTERS
 		ENCOUNTER_PLAN_V2: plans = HARD_ENCOUNTERS_V2
 		ENCOUNTER_PLAN_V3: plans = HARD_ENCOUNTERS_V3
+		ENCOUNTER_PLAN_V4: plans = HARD_ENCOUNTERS_V4
 	var encounter: Dictionary = plans.get(round_number,{})
 	return encounter if not encounter.is_empty() and encounter.slots.size() == total else {}
 
@@ -837,7 +850,7 @@ func wave_forecast() -> Dictionary:
 	for kind: String in ["grunt","runner","swarm","tank","shield_escort","blink_runner","boss"]:
 		if grouped.has(kind): groups.append(grouped[kind])
 	return {"count":total,"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval),
-		"encounter_note":str(encounter.get("note","")),"boss_early":not encounter.is_empty() and round_no == 10,"slots":slots}
+		"encounter_note":str(encounter.get("note","")),"boss_early":not encounter.is_empty() and encounter.slots.find("boss") < total-1,"slots":slots}
 
 # One deterministic description feeds both the preview and live spawning.
 func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dictionary = {}) -> Dictionary:
@@ -1189,7 +1202,7 @@ func load_data(data: Dictionary) -> bool:
 		if not tower.get("attachments") is Array or tower.attachments.size()>5: return false
 		if int(tower.get("cell",-1))<0 or int(tower.cell)>=81 or int(tower.get("number",0))<1 or int(tower.number)>9: return false
 	var saved_plan: Variant = state.get("battle_plan_version",0)
-	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0]: return false
+	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0,4.0]: return false
 	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
 	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
 	var saved_slots: Array = saved_encounter.get("slots",[])

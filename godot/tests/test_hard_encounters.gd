@@ -11,12 +11,15 @@ var low_module_pressure_deltas: Array[float] = []
 func _initialize() -> void:
 	_verify_forecast(5,17,16)
 	_verify_forecast(10,20,7)
+	_verify_forecast(15,24,8)
+	_verify_r15_resume()
+	_verify_r15_budget()
 	_verify_resume()
 	_verify_shield()
 	_verify_blink()
-	for round_no: int in [5,10]:
+	for round_no: int in [5,10,15]:
 		for seed: int in Seeds:
-			for placements: int in [8,18,81]:
+			for placements: int in ([7,18,81] if round_no == 15 else [8,18,81]):
 				for policy: String in ["starter","bare_stack","bare_spread","stack","spread","max_stack","max_spread"]:
 					_observe(seed,round_no,placements,policy)
 	low_module_pressure_deltas.sort()
@@ -45,7 +48,7 @@ func _verify_forecast(round_no: int, total: int, boss_slot: int) -> void:
 	var forecast: Dictionary = run.wave_forecast()
 	_check(run.save_data() == before,"Forecast is nonmutating")
 	_check(forecast.count == total and forecast.slots.size() == total,"Hard encounter keeps enemy count")
-	_check(forecast.boss and forecast.boss_early == (round_no == 10) and not str(forecast.encounter_note).is_empty(),"Preparation identifies the actual encounter")
+	_check(forecast.boss and forecast.boss_early == (round_no != 5) and not str(forecast.encounter_note).is_empty(),"Preparation identifies the actual encounter")
 	_check(run.advance_phase().ok,"Start authored encounter")
 	var boss_count: int = 0
 	var shield_count: int = 0
@@ -67,7 +70,7 @@ func _verify_forecast(round_no: int, total: int, boss_slot: int) -> void:
 		if enemy.has("shield_ready"):
 			shield_count += 1
 			_check(slot.get("role","") == "shield_escort" and enemy.shield_ready,"Shield visible in preview and begins unspent")
-	_check(expected_rewards == total+13,"Each encounter retains old coin reward budget")
+	_check(expected_rewards == total+(14 if round_no == 15 else 13),"Each encounter retains old coin reward budget")
 	_check(boss_count == 1 and shield_count == (2 if round_no == 5 else 1) and blink_count == (0 if round_no == 5 else 2),"Only designated units entered wave")
 	_check(forecast.slots[5 if round_no == 5 else 3].delay_after < 0.2,"Runner packet spawns close together")
 	if round_no == 5:
@@ -135,6 +138,46 @@ func _verify_resume() -> void:
 	_check(previous_qa.load_data(JSON.parse_string(JSON.stringify(v1.save_data()))),"Previous QA save restores its own plan")
 	previous_qa._spawn()
 	_check(previous_qa._battle_plan_version == 1 and not previous_qa.enemies.back().has("blink_ready"),"Reloading V1 never introduces a V2 blink")
+
+func _verify_r15_resume() -> void:
+	var live: DefenseRun = _new(15)
+	live.advance_phase()
+	live.advance_phase()
+	for i in range(9): live._spawn()
+	var resumed: DefenseRun = Run.new()
+	_check(resumed.load_data(JSON.parse_string(JSON.stringify(live.save_data()))),"V4 active wave resumes")
+	_check(resumed._battle_plan_version == 4 and resumed.wave_forecast().boss_early,"V4 persists exact forecast")
+	resumed._spawn()
+	resumed._spawn()
+	_check(resumed.enemies.back().has("blink_ready"),"Later blink still spawns after resume")
+	live._battle_plan_version = 0
+	live.enemies.clear()
+	_check(resumed.load_data(JSON.parse_string(JSON.stringify(live.save_data()))),"Old Round 15 save accepted")
+	_check(resumed.wave_forecast().slots.is_empty(),"Old Round 15 battle keeps legacy cadence")
+	while resumed.spawned < resumed.spawn_total: resumed._spawn()
+	_check(resumed.enemies.back().kind == "boss","Old Round 15 still ends with boss")
+
+func _verify_r15_budget() -> void:
+	var run: DefenseRun = _new(15)
+	for corruption: int in [0,1,7]:
+		run.corruption = corruption
+		var stats: Dictionary = run.wave_stats()
+		var prior: Array[float] = []
+		var current: Array[float] = []
+		var prior_count: Dictionary = {}
+		var current_count: Dictionary = {}
+		var authored: Dictionary = run._encounter_for(4,int(stats.count))
+		for index in range(int(stats.count)):
+			var a: Dictionary = run._enemy_blueprint(index,int(stats.count),stats)
+			var b: Dictionary = run._enemy_blueprint(index,int(stats.count),stats,authored)
+			prior.append(float(a.health))
+			current.append(float(b.health))
+			prior_count[a.kind] = int(prior_count.get(a.kind,0))+1
+			current_count[b.kind] = int(current_count.get(b.kind,0))+1
+		prior.sort()
+		current.sort()
+		_check(prior == current and prior_count == current_count,"R15 preserves HP and enemy type budgets at every tested corruption")
+	_check(_new(16).wave_forecast().slots.is_empty(),"Round 16 does not inherit the Round 15 plan")
 
 func _enemy(id: int, pos: Vector2, progress: float) -> Dictionary:
 	return {"id":id,"pos":pos,"progress":progress,"hp":100.0,"max_hp":100.0,"slow":1.0,"slow_time":0.0,"kind":"runner"}
@@ -217,7 +260,7 @@ func _observe(seed_value: int, round_no: int, budget: int, policy: String) -> vo
 	seed_run.advance_phase()
 	var snapshot: Dictionary = seed_run.save_data()
 	var candidate: Dictionary = _battle(snapshot,-1)
-	var prior: Dictionary = _battle(snapshot,2)
+	var prior: Dictionary = _battle(snapshot,2 if round_no != 15 else 0)
 	var legacy: Dictionary = _battle(snapshot,0)
 	_check(not candidate.is_empty() and not prior.is_empty() and not legacy.is_empty(),"Snapshot replays for paired seeded comparisons")
 	_check(candidate.settled,"Every comparison finishes within the simulation budget")
@@ -225,7 +268,7 @@ func _observe(seed_value: int, round_no: int, budget: int, policy: String) -> vo
 		candidate.erase("runtime_ms")
 		prior.erase("runtime_ms")
 		_check(candidate == prior,"Round 10 combat outcomes do not change")
-	elif budget in [8,18] and (policy == "starter" or policy.begins_with("bare_")):
+	elif round_no == 5 and budget in [8,18] and (policy == "starter" or policy.begins_with("bare_")):
 		_check(candidate.damage == 0,"Module-free partial boards retain a clean route to winning")
 		low_module_pressure_deltas.append(float(candidate.runner_depth) - float(prior.runner_depth))
 	print("HARD_PROBE ",JSON.stringify({"seed":seed_value,"round":round_no,"placements":budget-left,"policy":policy,"before":legacy,"v2":prior,"after":candidate}))
