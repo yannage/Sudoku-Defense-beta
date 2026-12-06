@@ -2187,7 +2187,7 @@ func _help() -> void:
 	box.add_child(button("Controller mapping",_show_controller_settings))
 	box.add_child(button("Feedback / report a bug",feedback_ui.show_panel))
 	for text in [
-		"01  SOLVE  ·  Each row, column and 3×3 box uses 1–9 once. Tap an empty square, then its number to grow a tower. Choose Prepare defense when ready. Timed runs also advance when the clock expires, and a wrong answer costs up to 5 seconds. Untimed runs give you as long as you want.",
+		"01  SOLVE  ·  Each row, column and 3×3 box uses 1–9 once. Tap an empty square, then tap its number or press 1–9 on the number row or numpad (Num Lock on). Choose Prepare defense when ready. Timed runs also advance when the clock expires, and a wrong answer costs up to 5 seconds. Untimed runs give you as long as you want.",
 		"02  PREPARE  ·  The gold path locks when Solve ends. Select a tower, choose + and pick a module. All five sockets are available. Wave intel shows what is coming. Launch when ready. Modules return to Gear each new board.",
 		"03  DEFEND  ·  Your recent answers shape the route before battle. During the wave, use reserve seeds to add towers. Wrong numbers are allowed, but add corruption: later enemies have more health, and those towers disappear after the wave.",
 		"04  LOOT  ·  Open all affordable chests together, or enable automatic opening below. Both use the same fragment costs. Camp offers salvage slots and upgrades between rounds. Credits, gear and number upgrades carry over."
@@ -2353,6 +2353,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if dock.is_open() or camera_mode: return
 		controller_used = false
 		if event.keycode >= KEY_1 and event.keycode <= KEY_9: _choose_number(event.keycode-KEY_0)
+		elif event.keycode >= KEY_KP_1 and event.keycode <= KEY_KP_9: _choose_number(event.keycode-KEY_KP_0)
 		elif event.keycode == KEY_ENTER: _advance()
 		elif event.keycode == KEY_H and not hud_nodes.hint.disabled: _action(run.hint(selected_cell))
 		elif event.keycode == KEY_LEFT: _move_selection(Vector2i.LEFT)
