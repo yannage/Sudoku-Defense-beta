@@ -202,6 +202,16 @@ class DesktopPackagingTests(unittest.TestCase):
                     contract.write_metadata(PROJECT, folder, "windows", "0.3.19")
             self.assertFalse((folder / contract.metadata_name("windows")).exists())
 
+    def test_clean_source_lists_mixed_tracked_and_untracked_changes(self):
+        status = "M  godot/scripts/main.gd\n?? godot/tests/test_example.gd.uid\n"
+        with patch.object(contract.subprocess, "check_output", return_value=status) as git:
+            with self.assertRaises(ValueError) as error:
+                contract.require_clean_source(PROJECT)
+        self.assertIn("M  godot/scripts/main.gd", str(error.exception))
+        self.assertIn("?? godot/tests/test_example.gd.uid", str(error.exception))
+        self.assertIn("--untracked-files=all", git.call_args.args[0])
+        self.assertEqual(git.call_count, 1)
+
     def test_metadata_records_exact_committed_payload(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)

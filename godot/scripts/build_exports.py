@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from desktop_package import GODOT_NOTICES, LIBRARIES, notice_sources, write_metadata
+from desktop_package import GODOT_NOTICES, LIBRARIES, notice_sources, require_clean_source, write_metadata
 
 PROJECT = Path(__file__).resolve().parents[1]
 EXPECTED_VERSION = "4.7.2"
@@ -229,9 +229,14 @@ def main() -> None:
     downloads.mkdir(parents=True, exist_ok=True)
     # Keep exported data out of subsequent resource scans and native packages.
     (build / ".gdignore").touch()
+    native_packaging = any(target in {"linux", "windows"} for target in args.targets)
+    if native_packaging:
+        require_clean_source(PROJECT)
     bootstrap_extension_cache()
     if not args.skip_import:
         run([args.godot, "--headless", "--path", str(PROJECT), "--editor", "--import", "--quit"], logs / "import.log")
+    if native_packaging:
+        require_clean_source(PROJECT)
     # Exercise the changed input paths first so a regression fails quickly.
     for renderer, flags in [("native", []), ("canvas", ["--", "--canvas-graphics"])]:
         for script, marker in [("test_deck_focus.gd", "DECK_FOCUS_PASS"), ("test_tower_aim.gd", "TOWER_AIM_PASS")]:
@@ -252,6 +257,7 @@ def main() -> None:
         run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/" + script],
             logs / f"{script.removesuffix('.gd')}.log", expected=marker)
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_tactics.gd"], logs / "tactics-tests.log", expected="TACTICS_PASS")
+    run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_hard_siege_ramp.gd"], logs / "hard-siege-ramp-tests.log", expected="HARD_SIEGE_RAMP_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_wrong_guess_penalty.gd"], logs / "wrong-guess-penalty-tests.log", expected="WRONG_GUESS_PENALTY_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_board_transition.gd"], logs / "board-transition-tests.log", expected="BOARD_TRANSITION_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_board_transition.gd", "--", "--canvas-graphics"], logs / "canvas-board-transition-tests.log", expected="BOARD_TRANSITION_PASS")

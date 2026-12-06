@@ -88,17 +88,32 @@ def validate_payload(project: Path, platform: str, content: dict[str, bytes], *,
     return metadata
 
 
+def require_clean_source(project: Path) -> str:
+    """Return the exact checked-out commit, refusing any unstaged or untracked source."""
+    repository = project.resolve().parent
+    git = ["git", "-c", f"safe.directory={repository.as_posix()}", "-C", str(repository)]
+    changes = subprocess.check_output(
+        [*git, "status", "--porcelain", "--untracked-files=all", "--", project.name],
+        cwd=repository, text=True,
+    ).rstrip()
+    if changes:
+        report = "\n".join(changes.splitlines()[:20])
+        omitted = len(changes.splitlines()) - 20
+        if omitted > 0:
+            report += f"\n... and {omitted} more"
+        raise ValueError(
+            "Commit the candidate Godot source before producing versioned desktop packages:"
+            f"\n{report}"
+        )
+    return subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+
+
 def write_metadata(project: Path, folder: Path, platform: str, version: str) -> None:
     expected = expected_names(platform) - {metadata_name(platform)}
     actual = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()}
     if actual != expected:
         raise ValueError(f"Unexpected native export layout: {sorted(actual ^ expected)}")
-    repository = project.resolve().parent
-    git = ["git", "-c", f"safe.directory={repository.as_posix()}", "-C", str(repository)]
-    changes = subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all", "--", project.name], cwd=repository, text=True).strip()
-    if changes:
-        raise ValueError("Commit the candidate Godot source before producing versioned desktop packages")
-    commit = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+    commit = require_clean_source(project)
     metadata = {"schema_version": 1, "platform": platform, "game_version": version,
                 "source_commit": commit, "godotsteam_version": "4.23.2", "steamworks_sdk": "1.65",
                 "files": {name: {"bytes": (folder / name).stat().st_size,
