@@ -477,13 +477,13 @@ func _sync_board(force: bool) -> void:
 		for i: int in range(81):
 			_labels[i].text = str(values[i]) if int(values[i]) > 0 else ""
 		_update_palette(BoardTransition.eased(_morph))
+	_route_root.visible = BoardTransition.route_visible(run.phase)
+	if not _route_root.visible: return
 	var route: Array = run.get("route")
-	var plotting: bool = run.phase == "solve"
-	var route_signature: String = str(route) + str(plotting)
+	var route_signature: String = str(route)
 	if force or route_signature != _route_signature:
 		_route_signature = route_signature
-		_build_route(route,plotting)
-	_route_root.visible = not plotting or not run.recent_moves.is_empty()
+		_build_route(route)
 
 func _update_palette(blend: float) -> void:
 	if run == null:
@@ -791,7 +791,7 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 		_box(badge,Vector3(0,0.46,0),Vector3(0.18,0.16,0.18),Color("deb2ff"),true)
 	return {"node":node, "body":body, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
 
-func _build_route(route: Array, plotting: bool) -> void:
+func _build_route(route: Array) -> void:
 	_route_markers.clear()
 	for child: Node in _route_root.get_children():
 		child.queue_free()
@@ -802,16 +802,15 @@ func _build_route(route: Array, plotting: bool) -> void:
 		var b2: Vector2 = route[i + 1]
 		var a: Vector3 = Vector3(a2.x - 4.0, 0.035, a2.y - 4.0)
 		var b: Vector3 = Vector3(b2.x - 4.0, 0.035, b2.y - 4.0)
-		var line: MeshInstance3D = _line_box(_route_root, a, b, 0.045 if plotting else 0.055, Color("ad702f") if plotting else Color("e3aa67"))
+		var line: MeshInstance3D = _line_box(_route_root, a, b, 0.055, Color("e3aa67"))
 		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if i % 2 == 0:
 			var direction: Vector3 = (b - a).normalized()
 			var left: Vector3 = Vector3(direction.z, 0, -direction.x)
 			var center: Vector3 = a.lerp(b, 0.5)
-			var arrow_color := Color("8f511b") if plotting else Color("ffdb9a")
+			var arrow_color := Color("ffdb9a")
 			_line_box(_route_root, center - direction * 0.10 + left * 0.09, center + direction * 0.04, 0.032, arrow_color)
 			_line_box(_route_root, center - direction * 0.10 - left * 0.09, center + direction * 0.04, 0.032, arrow_color)
-	if plotting: return
 	var start: Vector2 = route[0]
 	var end: Vector2 = route[route.size() - 1]
 	_gate(Vector3(start.x - 4, 0, start.y - 4), Color("f18d85"), false)
@@ -821,7 +820,7 @@ func _build_route(route: Array, plotting: bool) -> void:
 		_route_markers.append(marker)
 
 func _animate_route() -> void:
-	if run == null or _route_markers.is_empty():
+	if run == null or not _route_root.visible or _route_markers.is_empty():
 		return
 	var route: Array = run.get("route")
 	if route.size() < 2:
