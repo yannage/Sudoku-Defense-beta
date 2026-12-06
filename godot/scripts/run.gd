@@ -16,6 +16,7 @@ const ENEMY_KINDS: Array[String] = ["grunt", "runner", "swarm", "tank", "boss"]
 # Fixed, authored Hard Siege encounters using the original enemy and reward counts.
 const ENCOUNTER_PLAN_V1 := 1
 const ENCOUNTER_PLAN_V2 := 2
+const ENCOUNTER_PLAN_V3 := 3
 const BLINK_CHARGE_DISTANCE := 0.9
 const BLINK_MIN_CLEARANCE := 1.75
 const BLINK_COLOR := Color("deb2ff")
@@ -44,6 +45,16 @@ const HARD_ENCOUNTERS_V2 := {
 		"delays":{2:0.65,3:0.15,4:1.42,6:0.25,7:0.22,8:0.18,9:0.26,10:1.45,14:1.05,16:1.0},
 		"runner_factor":1.62,
 		"note":"The escort and boss draw fire while violet Blink Runners jump once to a marked landing point. Frost pauses the blink; downstream towers on First can catch the runners."
+	}
+}
+# Round 5 only: escorts keep pace with two distinct runner packets.
+const HARD_ENCOUNTERS_V3 := {
+	5: {
+		"slots":["grunt","grunt","swarm","grunt","shield_escort","runner","runner","grunt","swarm","grunt","shield_escort","runner","runner","swarm","grunt","grunt","boss"],
+		"delays":{3:0.60,4:0.28,5:0.12,6:1.05,9:0.60,10:0.26,11:0.16,12:1.06,15:1.14},
+		"runner_factor":1.88,
+		"escort_factor":1.57,
+		"note":"Two cyan escorts lead fast runner groups. Their shields intercept one direct hit each. Spread fire along the route; frost slows runners and splash still hits the whole group."
 	}
 }
 const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
@@ -790,6 +801,7 @@ func wave_stats() -> Dictionary:
 
 func _upcoming_plan_version(total: int) -> int:
 	if combat_difficulty != "hard" or not HARD_ENCOUNTERS.has(round_no): return 0
+	if round_no == 5 and HARD_ENCOUNTERS_V3[5].slots.size() == total: return ENCOUNTER_PLAN_V3
 	return ENCOUNTER_PLAN_V2 if HARD_ENCOUNTERS_V2[round_no].slots.size() == total else 0
 
 func _encounter_for(plan_version: int, total: int) -> Dictionary:
@@ -797,7 +809,11 @@ func _encounter_for(plan_version: int, total: int) -> Dictionary:
 
 func _encounter_for_state(plan_version: int, total: int, round_number: int, difficulty: String) -> Dictionary:
 	if difficulty != "hard": return {}
-	var plans: Dictionary = HARD_ENCOUNTERS if plan_version == ENCOUNTER_PLAN_V1 else (HARD_ENCOUNTERS_V2 if plan_version == ENCOUNTER_PLAN_V2 else {})
+	var plans: Dictionary = {}
+	match plan_version:
+		ENCOUNTER_PLAN_V1: plans = HARD_ENCOUNTERS
+		ENCOUNTER_PLAN_V2: plans = HARD_ENCOUNTERS_V2
+		ENCOUNTER_PLAN_V3: plans = HARD_ENCOUNTERS_V3
 	var encounter: Dictionary = plans.get(round_number,{})
 	return encounter if not encounter.is_empty() and encounter.slots.size() == total else {}
 
@@ -844,7 +860,7 @@ func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dict
 	var hp: float = float(stats.health) * float(hp_factors[kind]) * (1.0 + corruption*0.075)
 	var factor: float = float(speed_factors[kind])
 	if kind == "runner": factor = float(encounter.get("runner_factor",factor))
-	if role == "shield_escort": factor = 0.95
+	if role == "shield_escort": factor = float(encounter.get("escort_factor",0.95))
 	var blueprint := {"kind":kind,"health":hp,"speed":float(stats.speed)*factor,"core_damage":_core_damage(kind)}
 	if not encounter.is_empty():
 		blueprint.delay_after = float(encounter.delays.get(index,stats.spawn_interval))
@@ -1173,7 +1189,7 @@ func load_data(data: Dictionary) -> bool:
 		if not tower.get("attachments") is Array or tower.attachments.size()>5: return false
 		if int(tower.get("cell",-1))<0 or int(tower.cell)>=81 or int(tower.get("number",0))<1 or int(tower.number)>9: return false
 	var saved_plan: Variant = state.get("battle_plan_version",0)
-	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0]: return false
+	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0]: return false
 	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
 	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
 	var saved_slots: Array = saved_encounter.get("slots",[])

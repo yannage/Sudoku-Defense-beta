@@ -32,7 +32,7 @@ func _show_menu(initial: bool = false) -> void:
 		return
 	var box := _modal(620,600)
 	box.add_child(label("Sudoku Defense Demo",32,WHITE))
-	box.add_child(label("HARD SIEGE PLAYTEST",14,AMBER))
+	box.add_child(label("HARD SIEGE PLAYTEST · ROUND 5 UPDATE",14,AMBER))
 	var intro := label("Play one board and defend it. Each correct answer grows a tower and helps shape the enemy route.",18,MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)

@@ -6,6 +6,7 @@ const Run = preload("res://scripts/run.gd")
 const Seeds = [1023,2046,4092]
 var checks: int = 0
 var failures: Array[String] = []
+var low_module_pressure_deltas: Array[float] = []
 
 func _initialize() -> void:
 	_verify_forecast(5,17,16)
@@ -15,9 +16,11 @@ func _initialize() -> void:
 	_verify_blink()
 	for round_no: int in [5,10]:
 		for seed: int in Seeds:
-			for placements: int in [18,81]:
-				for policy: String in ["starter","stack","spread","max_stack","max_spread"]:
+			for placements: int in [8,18,81]:
+				for policy: String in ["starter","bare_stack","bare_spread","stack","spread","max_stack","max_spread"]:
 					_observe(seed,round_no,placements,policy)
+	low_module_pressure_deltas.sort()
+	_check(low_module_pressure_deltas.size() == 18 and low_module_pressure_deltas[9] >= 0.025,"Round 5 mid-route pressure improves across partial low-module setups")
 	if failures.is_empty():
 		print("HARD_ENCOUNTERS_PASS: %d checks" % checks)
 	else:
@@ -65,11 +68,17 @@ func _verify_forecast(round_no: int, total: int, boss_slot: int) -> void:
 			shield_count += 1
 			_check(slot.get("role","") == "shield_escort" and enemy.shield_ready,"Shield visible in preview and begins unspent")
 	_check(expected_rewards == total+13,"Each encounter retains old coin reward budget")
-	_check(boss_count == 1 and shield_count == 1 and blink_count == (0 if round_no == 5 else 2),"Only designated units entered wave")
-	_check(forecast.slots[4 if round_no == 5 else 3].delay_after < 0.2,"Runner packet spawns close together")
-	var regular: DefenseRun = _new(round_no,1023,"medium")
-	var unchanged: Dictionary = regular.wave_forecast()
-	_check(unchanged.slots.is_empty() and not unchanged.boss_early and unchanged.encounter_note.is_empty(),"Medium keeps the legacy encounter")
+	_check(boss_count == 1 and shield_count == (2 if round_no == 5 else 1) and blink_count == (0 if round_no == 5 else 2),"Only designated units entered wave")
+	_check(forecast.slots[5 if round_no == 5 else 3].delay_after < 0.2,"Runner packet spawns close together")
+	if round_no == 5:
+		for escort_slot: int in [4,10]:
+			_check(forecast.slots[escort_slot].role == "shield_escort" and forecast.slots[escort_slot].delay_after <= 0.3,"A cyan escort leads each packet")
+			for runner_slot in [escort_slot+1,escort_slot+2]:
+				_check(forecast.slots[runner_slot].kind == "runner","Two runners follow each escort")
+	for difficulty: String in ["easy","medium"]:
+		var regular: DefenseRun = _new(round_no,1023,difficulty)
+		var unchanged: Dictionary = regular.wave_forecast()
+		_check(unchanged.slots.is_empty() and not unchanged.boss_early and unchanged.encounter_note.is_empty(),"Non-Hard Siege keeps the legacy encounter")
 
 func _verify_resume() -> void:
 	var source: DefenseRun = _new(5)
@@ -80,9 +89,22 @@ func _verify_resume() -> void:
 	var encoded: Variant = JSON.parse_string(JSON.stringify(source.save_data()))
 	var resumed: DefenseRun = Run.new()
 	_check(resumed.load_data(encoded),"Authored active save survives JSON")
-	_check(resumed._battle_plan_version == 2 and resumed.spawned == 11 and not bool(resumed.enemies.back().shield_ready),"Authored plan and spent shield restore")
+	_check(resumed._battle_plan_version == 3 and resumed.spawned == 11 and not bool(resumed.enemies.back().shield_ready),"Authored plan and spent shield restore")
 	resumed._spawn()
 	_check(resumed.enemies.back().kind == "runner","Authored slots continue after reload")
+	var v2_r5: DefenseRun = _new(5)
+	v2_r5.advance_phase()
+	v2_r5.advance_phase()
+	v2_r5._battle_plan_version = 2
+	for i in range(4): v2_r5._spawn()
+	var old_r5: DefenseRun = Run.new()
+	_check(old_r5.load_data(JSON.parse_string(JSON.stringify(v2_r5.save_data()))),"Old Round 5 V2 progress restores")
+	_check(old_r5.wave_forecast().slots[4].kind == "runner","Old Round 5 keeps its original first runner, not the relay escort")
+	old_r5._spawn()
+	_check(old_r5._battle_plan_version == 2 and not old_r5.enemies.back().has("shield_ready"),"V2 active Round 5 does not silently adopt V3")
+	var malformed := resumed.save_data()
+	malformed.state.round_no = 10
+	_check(not old_r5.load_data(malformed),"A V3 round plan cannot be loaded against Round 10")
 	var legacy: DefenseRun = _new(10)
 	legacy.advance_phase()
 	legacy.advance_phase()
@@ -194,10 +216,19 @@ func _observe(seed_value: int, round_no: int, budget: int, policy: String) -> vo
 	if policy != "starter": _prep(seed_run,policy)
 	seed_run.advance_phase()
 	var snapshot: Dictionary = seed_run.save_data()
-	var candidate: Dictionary = _battle(snapshot,false)
-	var legacy: Dictionary = _battle(snapshot,true)
-	_check(not candidate.is_empty() and not legacy.is_empty(),"Snapshot replays for paired seeded comparisons")
-	print("HARD_PROBE ",JSON.stringify({"seed":seed_value,"round":round_no,"placements":budget-left,"policy":policy,"before":legacy,"after":candidate}))
+	var candidate: Dictionary = _battle(snapshot,-1)
+	var prior: Dictionary = _battle(snapshot,2)
+	var legacy: Dictionary = _battle(snapshot,0)
+	_check(not candidate.is_empty() and not prior.is_empty() and not legacy.is_empty(),"Snapshot replays for paired seeded comparisons")
+	_check(candidate.settled,"Every comparison finishes within the simulation budget")
+	if round_no == 10:
+		candidate.erase("runtime_ms")
+		prior.erase("runtime_ms")
+		_check(candidate == prior,"Round 10 combat outcomes do not change")
+	elif budget in [8,18] and (policy == "starter" or policy.begins_with("bare_")):
+		_check(candidate.damage == 0,"Module-free partial boards retain a clean route to winning")
+		low_module_pressure_deltas.append(float(candidate.runner_depth) - float(prior.runner_depth))
+	print("HARD_PROBE ",JSON.stringify({"seed":seed_value,"round":round_no,"placements":budget-left,"policy":policy,"before":legacy,"v2":prior,"after":candidate}))
 
 func _prep(run: DefenseRun, policy: String) -> void:
 	var ranked: Array[int] = []
@@ -223,7 +254,7 @@ func _prep(run: DefenseRun, policy: String) -> void:
 		distributed.append(selected)
 	var index: int = 0
 	for item: Dictionary in run.items.duplicate():
-		if item.type != "attachment": continue
+		if item.type != "attachment" or policy.begins_with("bare_"): continue
 		_check(run.equip_item(best if policy.ends_with("stack") else distributed[index],item.id).ok,"Prep spends real earned gear")
 		index += 1
 	# Same tower level budget in both policies, within the available credits.
@@ -241,10 +272,10 @@ func _prep(run: DefenseRun, policy: String) -> void:
 			run.items.append({"id":run._id(),"type":"attachment","kind":power_kind,"power":3.0,"color":"ffd399","name":power_kind})
 			_check(run.equip_item(builds[gear_index],run.items.back().id).ok,"Same two strong modules fit within normal stack cap")
 
-func _battle(snapshot: Dictionary, legacy: bool) -> Dictionary:
+func _battle(snapshot: Dictionary, version: int) -> Dictionary:
 	var run: DefenseRun = Run.new()
 	if not run.load_data(snapshot): return {}
-	if legacy: run._battle_plan_version = 0
+	if version >= 0: run._battle_plan_version = version
 	var runner_depth: float = 0.0
 	var boss_depth: float = 0.0
 	var leaks: int = 0
