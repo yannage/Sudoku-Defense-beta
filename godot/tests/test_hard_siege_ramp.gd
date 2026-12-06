@@ -44,7 +44,7 @@ func _initialize() -> void:
 	_check(legacy.enemies.size() == 1 and is_equal_approx(float(legacy.enemies[0].max_hp), _original_health(legacy)), "Legacy wave keeps original enemy HP")
 	var legacy_again := _run("hard")
 	_check(legacy_again.load_data(legacy.save_data()) and is_equal_approx(float(legacy_again.wave_stats().health), _original_health(legacy_again)), "Re-saving keeps legacy wave HP until next launch")
-	print("HARD_SIEGE_RAMP: %d/%d passed" % [checks - failures, checks])
+	print("HARD_SIEGE_RAMP_%s: %d/%d passed" % ["PASS" if failures == 0 else "FAIL", checks - failures, checks])
 	quit(1 if failures > 0 else 0)
 
 func _run(difficulty: String) -> RefCounted:

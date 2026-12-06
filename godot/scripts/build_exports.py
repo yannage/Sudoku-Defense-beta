@@ -257,6 +257,7 @@ def main() -> None:
         run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/" + script],
             logs / f"{script.removesuffix('.gd')}.log", expected=marker)
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_tactics.gd"], logs / "tactics-tests.log", expected="TACTICS_PASS")
+    run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_hard_siege_ramp.gd"], logs / "hard-siege-ramp-tests.log", expected="HARD_SIEGE_RAMP_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_wrong_guess_penalty.gd"], logs / "wrong-guess-penalty-tests.log", expected="WRONG_GUESS_PENALTY_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_board_transition.gd"], logs / "board-transition-tests.log", expected="BOARD_TRANSITION_PASS")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_board_transition.gd", "--", "--canvas-graphics"], logs / "canvas-board-transition-tests.log", expected="BOARD_TRANSITION_PASS")
