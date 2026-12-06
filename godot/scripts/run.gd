@@ -39,6 +39,7 @@ var timer: float = 150.0
 var kills: int = 0
 var spawned: int = 0
 var spawn_total: int = 0
+var _legacy_wave_health: bool = false
 var items: Array[Dictionary] = []
 var chests: Array[Dictionary] = []
 var family_levels: Array[int] = []
@@ -381,6 +382,7 @@ func advance_phase() -> Dictionary:
 		_emit("phase", {"phase":phase,"text":"Prepare · equip your towers","solve_time_expired":expired})
 		return _ok("Equip modules and upgrade towers, then launch the wave.")
 	if phase == "prep":
+		_legacy_wave_health = false
 		phase = "battle"
 		timer = 0.0
 		spawned = 0
@@ -747,10 +749,17 @@ func position_on_route(progress: float) -> Vector2:
 	var span: float = _route_distances[index] - _route_distances[index-1]
 	return route[index-1].lerp(route[index],(distance-_route_distances[index-1]) / span if span > 0.0 else 0.0)
 
+func _hard_wave_health_multiplier() -> float:
+	if combat_difficulty != "hard" or (phase == "battle" and _legacy_wave_health): return 1.0
+	# Protect onboarding; cap the added multiplier rather than compounding it
+	# into the already-steep late campaign health curve.
+	if round_no <= 5: return lerpf(1.0,1.15,clampf(float(round_no - 2) / 3.0,0.0,1.0))
+	return lerpf(1.15,1.25,clampf(float(round_no - 5) / 5.0,0.0,1.0))
+
 func wave_stats() -> Dictionary:
 	var stage: int = round_no - 1
 	var difficulty: Dictionary = DIFFICULTIES[combat_difficulty]
-	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count)),"spawn_interval":maxf(0.35,0.94 - stage*0.0105),"boss":round_no%5 == 0}
+	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp) * _hard_wave_health_multiplier(),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count)),"spawn_interval":maxf(0.35,0.94 - stage*0.0105),"boss":round_no%5 == 0}
 
 func wave_forecast() -> Dictionary:
 	var stats: Dictionary = wave_stats()
@@ -1003,7 +1012,7 @@ func save_data() -> Dictionary:
 		"items":items.duplicate(true),"chests":chests.duplicate(true),"family_levels":family_levels.duplicate(),
 		"inventory":inventory.duplicate(),"passives":passives.duplicate(),"active_effects":active_effects.duplicate(true),
 		"corruption":corruption,"combo":combo,"round_solved":round_solved,"solve_duration":solve_duration,
-		"last_wave_bonus":last_wave_bonus,"battle_time":battle_time,"next_id":_next_id,"spawn_clock":_spawn_clock,
+		"last_wave_bonus":last_wave_bonus,"battle_time":battle_time,"next_id":_next_id,"spawn_clock":_spawn_clock,"hard_hp_ramp":not _legacy_wave_health,
 		"settled":_settled,"rewarded_units":_rewarded_units.duplicate(),"locked_puzzle":_locked_puzzle,"locked_combat":_locked_combat,
 		"towers":[],"enemies":[],"route":[],"combat_report":combat_report.duplicate(true),"achievement_stats":achievement_stats.duplicate(true)
 	}
@@ -1085,6 +1094,8 @@ func load_data(data: Dictionary) -> bool:
 	kills = int(state.kills)
 	spawned = int(state.spawned)
 	spawn_total = int(state.spawn_total)
+	# Finish already-launched waves from older saves at their original strength.
+	_legacy_wave_health = phase == "battle" and state.get("hard_hp_ramp",false) != true
 	items.assign(state.items.duplicate(true))
 	chests.assign(state.chests.duplicate(true))
 	active_effects.assign(state.active_effects.duplicate(true))
