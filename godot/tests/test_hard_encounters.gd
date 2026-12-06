@@ -1,0 +1,269 @@
+extends SceneTree
+
+# Exact-snapshot, in-memory combat proof. Bots know answers instantly, and no
+# test result should be read as a human win rate or a claim that tuning is final.
+const Run = preload("res://scripts/run.gd")
+const Seeds = [1023,2046,4092]
+var checks: int = 0
+var failures: Array[String] = []
+
+func _initialize() -> void:
+	_verify_forecast(5,17,16)
+	_verify_forecast(10,20,7)
+	_verify_resume()
+	_verify_shield()
+	_verify_blink()
+	for round_no: int in [5,10]:
+		for seed: int in Seeds:
+			for placements: int in [18,81]:
+				for policy: String in ["starter","stack","spread","max_stack","max_spread"]:
+					_observe(seed,round_no,placements,policy)
+	if failures.is_empty():
+		print("HARD_ENCOUNTERS_PASS: %d checks" % checks)
+	else:
+		for failure: String in failures: push_error(failure)
+	quit(0 if failures.is_empty() else 1)
+
+func _check(ok: bool, message: String) -> void:
+	checks += 1
+	if not ok: failures.append(message)
+
+func _new(round_no: int, seed_value: int = 1023, combat: String = "hard") -> DefenseRun:
+	var run: DefenseRun = Run.new()
+	run.new_run(seed_value,{"mode":"locked","puzzle_difficulty":"hard","combat_difficulty":combat})
+	run.round_no = round_no
+	run._new_board()
+	return run
+
+func _verify_forecast(round_no: int, total: int, boss_slot: int) -> void:
+	var run: DefenseRun = _new(round_no)
+	_check(run.advance_phase().ok,"Prepare allowed on a partial board")
+	var before: Dictionary = run.save_data()
+	var forecast: Dictionary = run.wave_forecast()
+	_check(run.save_data() == before,"Forecast is nonmutating")
+	_check(forecast.count == total and forecast.slots.size() == total,"Hard encounter keeps enemy count")
+	_check(forecast.boss and forecast.boss_early == (round_no == 10) and not str(forecast.encounter_note).is_empty(),"Preparation identifies the actual encounter")
+	_check(run.advance_phase().ok,"Start authored encounter")
+	var boss_count: int = 0
+	var shield_count: int = 0
+	var blink_count: int = 0
+	var expected_rewards: int = 0
+	for index in range(total):
+		var slot: Dictionary = forecast.slots[index]
+		var delay: float = run._spawn()
+		var enemy: Dictionary = run.enemies.back()
+		_check(enemy.kind == slot.kind and is_equal_approx(float(enemy.hp),float(slot.health)) and is_equal_approx(float(enemy.speed),float(slot.speed)),"Forecast/live stats agree for slot %d" % index)
+		_check(is_equal_approx(float(slot.delay_after),delay),"Forecast/live timing agrees for slot %d" % index)
+		if enemy.has("blink_ready"):
+			blink_count += 1
+			_check(slot.get("role","") == "blink_runner" and enemy.blink_ready,"Blink matches preview and starts ready")
+		expected_rewards += 12 if enemy.kind == "boss" else 2 if enemy.kind == "tank" else 1
+		if enemy.kind == "boss":
+			boss_count += 1
+			_check(index == boss_slot,"Boss is in authored slot")
+		if enemy.has("shield_ready"):
+			shield_count += 1
+			_check(slot.get("role","") == "shield_escort" and enemy.shield_ready,"Shield visible in preview and begins unspent")
+	_check(expected_rewards == total+13,"Each encounter retains old coin reward budget")
+	_check(boss_count == 1 and shield_count == 1 and blink_count == (0 if round_no == 5 else 2),"Only designated units entered wave")
+	_check(forecast.slots[4 if round_no == 5 else 3].delay_after < 0.2,"Runner packet spawns close together")
+	var regular: DefenseRun = _new(round_no,1023,"medium")
+	var unchanged: Dictionary = regular.wave_forecast()
+	_check(unchanged.slots.is_empty() and not unchanged.boss_early and unchanged.encounter_note.is_empty(),"Medium keeps the legacy encounter")
+
+func _verify_resume() -> void:
+	var source: DefenseRun = _new(5)
+	source.advance_phase()
+	source.advance_phase()
+	for i in range(11): source._spawn()
+	source.enemies.back().shield_ready = false
+	var encoded: Variant = JSON.parse_string(JSON.stringify(source.save_data()))
+	var resumed: DefenseRun = Run.new()
+	_check(resumed.load_data(encoded),"Authored active save survives JSON")
+	_check(resumed._battle_plan_version == 2 and resumed.spawned == 11 and not bool(resumed.enemies.back().shield_ready),"Authored plan and spent shield restore")
+	resumed._spawn()
+	_check(resumed.enemies.back().kind == "runner","Authored slots continue after reload")
+	var legacy: DefenseRun = _new(10)
+	legacy.advance_phase()
+	legacy.advance_phase()
+	legacy._battle_plan_version = 0
+	for i in range(7): legacy._spawn()
+	var state: Dictionary = legacy.save_data()
+	_check(not state.state.has("battle_plan_version"),"Create a legacy-format battle state")
+	var legacy_resumed: DefenseRun = Run.new()
+	_check(legacy_resumed.load_data(state),"Old in-progress battle is accepted")
+	_check(legacy_resumed.wave_forecast().slots.is_empty(),"Old active battle does not acquire a new plan")
+	var interval: float = legacy_resumed._spawn()
+	_check(legacy_resumed.enemies.back().kind == "grunt" and is_equal_approx(interval,float(legacy_resumed.wave_stats().spawn_interval)),"Old active round 10 does not spawn the early boss or change the cadence")
+	while legacy_resumed.spawned < legacy_resumed.spawn_total: legacy_resumed._spawn()
+	_check(legacy_resumed.enemies.back().kind == "boss","Legacy battle still ends with its original boss slot")
+	var prep: DefenseRun = _new(10)
+	prep.advance_phase()
+	var old_prep: DefenseRun = Run.new()
+	_check(old_prep.load_data(prep.save_data()) and old_prep.wave_forecast().boss_early,"Unlaunched old prep can safely preview the candidate plan")
+	old_prep.advance_phase()
+	_check(old_prep._battle_plan_version == 2,"Launching an old prep deliberately opts into its visible new forecast")
+
+	var v1: DefenseRun = _new(10)
+	v1.advance_phase()
+	v1.advance_phase()
+	v1._battle_plan_version = 1
+	for i in range(9): v1._spawn()
+	var previous_qa: DefenseRun = Run.new()
+	_check(previous_qa.load_data(JSON.parse_string(JSON.stringify(v1.save_data()))),"Previous QA save restores its own plan")
+	previous_qa._spawn()
+	_check(previous_qa._battle_plan_version == 1 and not previous_qa.enemies.back().has("blink_ready"),"Reloading V1 never introduces a V2 blink")
+
+func _enemy(id: int, pos: Vector2, progress: float) -> Dictionary:
+	return {"id":id,"pos":pos,"progress":progress,"hp":100.0,"max_hp":100.0,"slow":1.0,"slow_time":0.0,"kind":"runner"}
+
+func _verify_shield() -> void:
+	var run: DefenseRun = _new(5)
+	var cell: int = run.board.find(0)
+	run.place(cell,run.solution[cell])
+	run.advance_phase()
+	run.advance_phase()
+	var origin: Vector2 = run.cell_position(cell)
+	var target := _enemy(1,origin+Vector2(0.5,0.0),3.0)
+	var escort := _enemy(2,origin+Vector2(0.65,0.10),3.3)
+	var splash := _enemy(3,origin+Vector2(0.85,0.0),3.4)
+	escort.kind = "tank"
+	escort.shield_ready = true
+	run.enemies.assign([target,escort,splash])
+	run.drain_events()
+	var tower: Dictionary = run.towers[cell]
+	var stats := {"damage":9.0,"range":2.4,"effects":{"frost":1.0,"blast":1.0}}
+	run._fire(tower,target,stats)
+	_check(not escort.shield_ready and target.hp == 100.0 and escort.hp < 91.0,"Intercept redirects direct damage once and does not stop splash hitting escort")
+	_check(target.slow_time > 0.0 and splash.hp < 100.0,"Frost still slows original target and splash still hits another enemy")
+	_check(run.drain_events().any(func(event: Dictionary) -> bool: return event.type == "shield_break"),"Shield break emits its visual event")
+	run._fire(tower,target,stats)
+	_check(target.hp == 91.0,"Next direct shot reaches the target normally")
+	escort.shield_ready = true
+	escort.progress = 6.0
+	_check(run._intercept_direct(target,origin,2.4) == target and escort.shield_ready,"No redirect for far-apart route positions")
+	escort.progress = 3.3
+	escort.pos = origin+Vector2(5,0)
+	_check(run._intercept_direct(target,origin,2.4) == target and escort.shield_ready,"No redirect to an out-of-range escort")
+	escort.pos = origin
+	_check(run._intercept_direct(escort,origin,2.4) == escort and escort.shield_ready,"Direct hits on the escort do not spend its ally shield")
+	escort.hp = 0.0
+	_check(run._intercept_direct(target,origin,2.4) == target,"Defeated escort cannot intercept")
+
+func _verify_blink() -> void:
+	var run: DefenseRun = _new(10)
+	run.advance_phase()
+	run.advance_phase()
+	for i in range(10): run._spawn()
+	var scout: Dictionary = run.enemies.back()
+	var landing: float = float(scout.blink_landing)
+	run.drain_events()
+	_check(landing > 0.9 and landing <= run.route_length*0.40 and landing <= run.route_length - 1.75,"Blink leaves substantial counterplay route")
+	run._try_blink(scout,1.0)
+	_check(scout.blink_ready and float(scout.progress) == 0.0,"Blink is not immediate")
+	scout.progress = 0.92
+	run._try_blink(scout,0.4)
+	_check(scout.blink_ready and float(scout.progress) == 0.92,"Frost pauses the readied blink")
+	var resumed: DefenseRun = Run.new()
+	_check(resumed.load_data(JSON.parse_string(JSON.stringify(run.save_data()))),"Charging scout survives reload")
+	scout = resumed.enemies.back()
+	resumed._try_blink(scout,1.0)
+	_check(not scout.blink_ready and is_equal_approx(float(scout.progress),landing) and scout.pos == resumed.position_on_route(landing),"Blink uses precisely the advertised landing")
+	var blink_count: int = 0
+	for event in resumed.drain_events():
+		if event.type == "blink": blink_count += 1
+	resumed._try_blink(scout,1.0)
+	_check(blink_count == 1 and resumed.drain_events().is_empty(),"The jump and visual event can happen only once")
+	var spent: DefenseRun = Run.new()
+	_check(spent.load_data(JSON.parse_string(JSON.stringify(resumed.save_data()))) and not spent.enemies.back().blink_ready,"Spent blink stays spent on reload")
+	scout.blink_ready = true
+	scout.progress = landing + 0.1
+	resumed._try_blink(scout,0.4)
+	_check(not scout.blink_ready and float(scout.progress)>landing,"Never blink backwards after being slowed past the marker")
+	var malformed: Dictionary = resumed.save_data()
+	malformed.state.enemies.back().blink_landing = resumed.route_length
+	_check(not spent.load_data(malformed),"Reject corrupt unsafe landing data")
+
+func _observe(seed_value: int, round_no: int, budget: int, policy: String) -> void:
+	var seed_run: DefenseRun = _new(round_no,seed_value)
+	var left: int = budget
+	for offset in range(81):
+		var cell: int = (offset*37)%81
+		if left > 0 and seed_run.board[cell] == 0 and seed_run.place(cell,seed_run.solution[cell]).ok: left -= 1
+	seed_run.advance_phase()
+	if policy != "starter": _prep(seed_run,policy)
+	seed_run.advance_phase()
+	var snapshot: Dictionary = seed_run.save_data()
+	var candidate: Dictionary = _battle(snapshot,false)
+	var legacy: Dictionary = _battle(snapshot,true)
+	_check(not candidate.is_empty() and not legacy.is_empty(),"Snapshot replays for paired seeded comparisons")
+	print("HARD_PROBE ",JSON.stringify({"seed":seed_value,"round":round_no,"placements":budget-left,"policy":policy,"before":legacy,"after":candidate}))
+
+func _prep(run: DefenseRun, policy: String) -> void:
+	var ranked: Array[int] = []
+	var coverage: Dictionary = {}
+	for cell: int in run.towers:
+		ranked.append(cell)
+		coverage[cell] = 0
+		for sample in range(51):
+			if run.cell_position(cell).distance_to(run.position_on_route(run.route_length*sample/50.0)) <= 2.4: coverage[cell] += 1
+	ranked.sort_custom(func(a: int,b: int) -> bool: return coverage[a] > coverage[b] if coverage[a] != coverage[b] else a < b)
+	var best: int = ranked[0]
+	var distributed: Array[int] = [best]
+	for quartile: float in [0.35,0.75]:
+		var point: Vector2 = run.position_on_route(run.route_length*quartile)
+		var selected: int = -1
+		var nearest: float = INF
+		for cell: int in ranked:
+			if distributed.has(cell): continue
+			var distance: float = run.cell_position(cell).distance_to(point)
+			if distance < nearest:
+				selected = cell
+				nearest = distance
+		distributed.append(selected)
+	var index: int = 0
+	for item: Dictionary in run.items.duplicate():
+		if item.type != "attachment": continue
+		_check(run.equip_item(best if policy.ends_with("stack") else distributed[index],item.id).ok,"Prep spends real earned gear")
+		index += 1
+	# Same tower level budget in both policies, within the available credits.
+	# A single L3 tower costs more; do not assume equal spent credits.
+	for step in range(2):
+		_check(run.upgrade_tower(best if policy.ends_with("stack") else distributed[step]).ok,"Prep spends real earned credits")
+
+	if policy.begins_with("max_"):
+		# Equal synthetic late-game budget, using normal upgrade/equip operations.
+		run.credits += 1500
+		var builds: Array = [best,best,best,best,best] if policy == "max_stack" else [best,distributed[1],distributed[2],distributed[1],distributed[2]]
+		for cell in builds: _check(run.upgrade_tower(cell).ok,"Same total upgrade purchases")
+		for gear_index in range(2):
+			var power_kind: String = ["power","rapid"][gear_index]
+			run.items.append({"id":run._id(),"type":"attachment","kind":power_kind,"power":3.0,"color":"ffd399","name":power_kind})
+			_check(run.equip_item(builds[gear_index],run.items.back().id).ok,"Same two strong modules fit within normal stack cap")
+
+func _battle(snapshot: Dictionary, legacy: bool) -> Dictionary:
+	var run: DefenseRun = Run.new()
+	if not run.load_data(snapshot): return {}
+	if legacy: run._battle_plan_version = 0
+	var runner_depth: float = 0.0
+	var boss_depth: float = 0.0
+	var leaks: int = 0
+	var blocks: int = 0
+	var blinks: int = 0
+	var start := Time.get_ticks_usec()
+	run.drain_events()
+	for tick in range(2400):
+		if run.phase != "battle": break
+		run.update(0.05)
+		for enemy: Dictionary in run.enemies:
+			var depth: float = float(enemy.progress)/run.route_length
+			if enemy.kind == "runner": runner_depth = maxf(runner_depth,depth)
+			if enemy.kind == "boss": boss_depth = maxf(boss_depth,depth)
+		for event: Dictionary in run.drain_events():
+			if event.type == "leak":
+				leaks += 1
+				if event.kind == "runner": runner_depth = 1.0
+				if event.kind == "boss": boss_depth = 1.0
+			if event.type == "shield_break": blocks += 1
+			if event.type == "blink": blinks += 1
+	return {"settled":run.phase != "battle","leaks":leaks,"damage":run.combat_report.core_damage,"runner_depth":snappedf(runner_depth,0.01),"boss_depth":snappedf(boss_depth,0.01),"shield_intercepts":blocks,"blinks":blinks,"runtime_ms":snappedf((Time.get_ticks_usec()-start)/1000.0,0.1),"seconds":snappedf(run.battle_time,0.1)}

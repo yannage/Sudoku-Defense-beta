@@ -13,6 +13,39 @@ const DIFFICULTIES: Dictionary = {
 const CHEST_PRICES: Dictionary = {"common":30,"uncommon":50,"rare":90,"epic":160,"legendary":280}
 const TARGET_PRIORITIES: Array[String] = ["first", "strongest", "nearest"]
 const ENEMY_KINDS: Array[String] = ["grunt", "runner", "swarm", "tank", "boss"]
+# Fixed, authored Hard Siege encounters using the original enemy and reward counts.
+const ENCOUNTER_PLAN_V1 := 1
+const ENCOUNTER_PLAN_V2 := 2
+const BLINK_CHARGE_DISTANCE := 0.9
+const BLINK_MIN_CLEARANCE := 1.75
+const BLINK_COLOR := Color("deb2ff")
+const SHIELD_ESCORT_RADIUS := 1.5
+const HARD_ENCOUNTERS := {
+	5: {
+		"slots":["grunt","grunt","swarm","grunt","runner","runner","grunt","swarm","grunt","tank","shield_escort","runner","runner","swarm","grunt","grunt","boss"],
+		"delays":{3:0.55,4:0.18,5:1.45,9:1.24,10:0.18,11:0.16,12:1.44,15:1.14},
+		"note":"Two runner bursts follow the lead enemies. Frost and downstream towers can catch runners; splash bypasses the Shield Escort's one-use intercept."
+	},
+	10: {
+		"slots":["grunt","grunt","swarm","runner","runner","grunt","tank","boss","tank","runner","runner","grunt","swarm","grunt","grunt","runner","swarm","grunt","grunt","grunt"],
+		"delays":{2:0.65,3:0.18,4:1.42,6:0.25,7:0.22,8:0.18,9:0.18,10:1.45,14:1.05,16:1.0},
+		"note":"The boss arrives mid-wave with tanks and runners. Keep some towers on First to catch runners rather than focusing every tower on Strongest."
+	}
+}
+const HARD_ENCOUNTERS_V2 := {
+	5: {
+		"slots":["grunt","grunt","swarm","grunt","runner","runner","grunt","swarm","grunt","tank","shield_escort","runner","runner","swarm","grunt","grunt","boss"],
+		"delays":{3:0.55,4:0.12,5:1.45,9:0.60,10:0.12,11:0.12,12:1.44,15:1.14},
+		"runner_factor":1.72,
+		"note":"Two tight runner packs follow the lead enemies. Cover a second stretch of the route with frost or rapid fire. The cyan escort draws one direct hit away from an ally; splash still lands."
+	},
+	10: {
+		"slots":["grunt","grunt","swarm","runner","runner","grunt","shield_escort","boss","tank","blink_runner","blink_runner","grunt","swarm","grunt","grunt","runner","swarm","grunt","grunt","grunt"],
+		"delays":{2:0.65,3:0.15,4:1.42,6:0.25,7:0.22,8:0.18,9:0.26,10:1.45,14:1.05,16:1.0},
+		"runner_factor":1.62,
+		"note":"The escort and boss draw fire while violet Blink Runners jump once to a marked landing point. Frost pauses the blink; downstream towers on First can catch the runners."
+	}
+}
 const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
 
 var phase: String = "solve"
@@ -57,6 +90,7 @@ var _next_id: int = 1
 var _events: Array[Dictionary] = []
 var _route_distances: Array[float] = []
 var _spawn_clock: float = 0.0
+var _battle_plan_version: int = 0
 var _settled: bool = false
 var _rewarded_units: Array[String] = []
 var _locked_puzzle: String = "easy"
@@ -233,6 +267,7 @@ func _new_board() -> void:
 	round_solved = 0
 	spawned = 0
 	spawn_total = 0
+	_battle_plan_version = 0
 	battle_time = 0.0
 	_settled = false
 	_build_route()
@@ -385,6 +420,7 @@ func advance_phase() -> Dictionary:
 		timer = 0.0
 		spawned = 0
 		spawn_total = int(wave_stats().count)
+		_battle_plan_version = _upcoming_plan_version(spawn_total)
 		_spawn_clock = 0.6
 		battle_time = 0.0
 		enemies.clear()
@@ -752,45 +788,122 @@ func wave_stats() -> Dictionary:
 	var difficulty: Dictionary = DIFFICULTIES[combat_difficulty]
 	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count)),"spawn_interval":maxf(0.35,0.94 - stage*0.0105),"boss":round_no%5 == 0}
 
+func _upcoming_plan_version(total: int) -> int:
+	if combat_difficulty != "hard" or not HARD_ENCOUNTERS.has(round_no): return 0
+	return ENCOUNTER_PLAN_V2 if HARD_ENCOUNTERS_V2[round_no].slots.size() == total else 0
+
+func _encounter_for(plan_version: int, total: int) -> Dictionary:
+	return _encounter_for_state(plan_version,total,round_no,combat_difficulty)
+
+func _encounter_for_state(plan_version: int, total: int, round_number: int, difficulty: String) -> Dictionary:
+	if difficulty != "hard": return {}
+	var plans: Dictionary = HARD_ENCOUNTERS if plan_version == ENCOUNTER_PLAN_V1 else (HARD_ENCOUNTERS_V2 if plan_version == ENCOUNTER_PLAN_V2 else {})
+	var encounter: Dictionary = plans.get(round_number,{})
+	return encounter if not encounter.is_empty() and encounter.slots.size() == total else {}
+
 func wave_forecast() -> Dictionary:
 	var stats: Dictionary = wave_stats()
+	var total: int = int(stats.count)
+	var plan: int = _battle_plan_version if phase == "battle" else _upcoming_plan_version(total)
+	var encounter: Dictionary = _encounter_for(plan,total)
 	var grouped: Dictionary = {}
-	for index in range(int(stats.count)):
-		var blueprint: Dictionary = _enemy_blueprint(index,int(stats.count),stats)
-		var kind: String = blueprint.kind
-		if not grouped.has(kind):
-			grouped[kind] = blueprint
-			grouped[kind].count = 0
-		grouped[kind].count += 1
+	var slots: Array[Dictionary] = []
+	for index in range(total):
+		var blueprint: Dictionary = _enemy_blueprint(index,total,stats,encounter)
+		var group_kind: String = str(blueprint.get("role",blueprint.kind))
+		if not grouped.has(group_kind):
+			grouped[group_kind] = blueprint.duplicate()
+			grouped[group_kind].kind = group_kind
+			grouped[group_kind].count = 0
+		grouped[group_kind].count += 1
+		if not encounter.is_empty(): slots.append(blueprint)
 	var groups: Array[Dictionary] = []
-	for kind in ENEMY_KINDS:
+	for kind: String in ["grunt","runner","swarm","tank","shield_escort","blink_runner","boss"]:
 		if grouped.has(kind): groups.append(grouped[kind])
-	return {"count":int(stats.count),"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval)}
+	return {"count":total,"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval),
+		"encounter_note":str(encounter.get("note","")),"boss_early":not encounter.is_empty() and round_no == 10,"slots":slots}
 
 # One deterministic description feeds both the preview and live spawning.
-# In particular, the boss replaces the final enemy rather than adding one.
-func _enemy_blueprint(index: int, total: int, stats: Dictionary) -> Dictionary:
+func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dictionary = {}) -> Dictionary:
 	var kind: String = "grunt"
-	if bool(stats.boss) and index == total-1: kind = "boss"
+	var role: String = ""
+	if not encounter.is_empty():
+		kind = str(encounter.slots[index])
+		if kind == "shield_escort":
+			role = kind
+			kind = "tank"
+		elif kind == "blink_runner":
+			role = kind
+			kind = "runner"
+	elif bool(stats.boss) and index == total-1: kind = "boss"
 	elif index%7 == 5: kind = "tank"
 	elif index%4 == 2: kind = "runner"
 	elif index%5 == 3: kind = "swarm"
 	var hp_factors: Dictionary = {"boss":5.0,"tank":2.3,"runner":0.72,"swarm":0.58,"grunt":1.0}
 	var speed_factors: Dictionary = {"boss":0.47,"tank":0.57,"runner":1.4,"swarm":0.95,"grunt":0.82}
 	var hp: float = float(stats.health) * float(hp_factors[kind]) * (1.0 + corruption*0.075)
-	return {"kind":kind,"health":hp,"speed":float(stats.speed)*float(speed_factors[kind]),"core_damage":_core_damage(kind)}
+	var factor: float = float(speed_factors[kind])
+	if kind == "runner": factor = float(encounter.get("runner_factor",factor))
+	if role == "shield_escort": factor = 0.95
+	var blueprint := {"kind":kind,"health":hp,"speed":float(stats.speed)*factor,"core_damage":_core_damage(kind)}
+	if not encounter.is_empty():
+		blueprint.delay_after = float(encounter.delays.get(index,stats.spawn_interval))
+		if not role.is_empty(): blueprint.role = role
+	return blueprint
 
 func _core_damage(kind: String) -> int:
 	return 6 if kind == "boss" else (2 if kind == "tank" else 1)
 
-func _spawn() -> void:
-	var blueprint: Dictionary = _enemy_blueprint(spawned,spawn_total,wave_stats())
+func _spawn() -> float:
+	var stats: Dictionary = wave_stats()
+	var blueprint: Dictionary = _enemy_blueprint(spawned,spawn_total,stats,_encounter_for(_battle_plan_version,spawn_total))
 	spawned += 1
 	var kind: String = blueprint.kind
 	var hp: float = float(blueprint.health)
 	var enemy: Dictionary = {"id":_id(),"pos":route[0],"hp":hp,"max_hp":hp,"progress":0.0,"speed":blueprint.speed,"kind":kind,"slow":1.0,"slow_time":0.0,"poison_time":0.0,"poison_dps":0.0}
+	if blueprint.get("role","") == "shield_escort":
+		enemy.shield_ready = true
+	elif blueprint.get("role","") == "blink_runner":
+		enemy.blink_landing = minf(6.5,route_length*0.40)
+		enemy.blink_ready = true
 	enemies.append(enemy)
 	_emit("spawn", {"pos":enemy.pos,"kind":kind,"color":Color("ff547d") if kind == "boss" else Color("f2a273")})
+	return float(blueprint.get("delay_after",stats.spawn_interval))
+
+# Intercept one ally's direct hit only while both are locally in range.
+# This does not change priority, splash position or the intended target's statuses.
+func _intercept_direct(target: Dictionary, origin: Vector2, reach: float) -> Dictionary:
+	if _battle_plan_version == 0: return target
+	var escort: Dictionary = {}
+	var closest: float = INF
+	for enemy: Dictionary in enemies:
+		if not bool(enemy.get("shield_ready",false)) or float(enemy.hp) <= 0.0 or int(enemy.id) == int(target.id): continue
+		if (enemy.pos as Vector2).distance_to(origin) > reach: continue
+		var distance: float = absf(float(enemy.progress) - float(target.progress))
+		if distance > SHIELD_ESCORT_RADIUS: continue
+		if distance < closest or (distance == closest and not escort.is_empty() and int(enemy.id) < int(escort.id)):
+			closest = distance
+			escort = enemy
+	if escort.is_empty(): return target
+	escort.shield_ready = false
+	_emit("shield_break", {"pos":escort.pos,"color":Color("94f6ff")})
+	return escort
+
+# Marked from spawn. Frost pauses the jump; a unit that walks past the
+# marker while slowed forfeits its jump. Never blink backwards or into the core.
+func _try_blink(enemy: Dictionary, slow: float) -> void:
+	if not bool(enemy.get("blink_ready",false)): return
+	var progress: float = float(enemy.progress)
+	var landing: float = float(enemy.blink_landing)
+	if progress >= landing or landing > route_length-BLINK_MIN_CLEARANCE:
+		enemy.blink_ready = false
+		return
+	if slow < 0.999 or progress < BLINK_CHARGE_DISTANCE: return
+	enemy.blink_ready = false
+	var origin: Vector2 = position_on_route(progress)
+	enemy.progress = landing
+	enemy.pos = position_on_route(landing)
+	_emit("blink", {"pos":enemy.pos,"origin":origin,"color":BLINK_COLOR})
 
 func _select_target(tower: Dictionary, stats: Dictionary) -> Dictionary:
 	var origin: Vector2 = cell_position(int(tower.cell))
@@ -851,10 +964,11 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 		if float(effects.get(candidate,0.0)) > 0.0:
 			kind = candidate
 			break
-	tower.aim = target.pos
 	var impact: Vector2 = target.pos
-	_emit("shot", {"cell":cell,"pos":origin,"target":impact,"number":tower.number,"kind":kind,"color":color,"height":0.5+tower.attachments.size()*0.18})
-	_damage(target,float(stats.damage),color,false,cell)
+	var direct_target: Dictionary = _intercept_direct(target,origin,float(stats.range))
+	tower.aim = direct_target.pos
+	_emit("shot", {"cell":cell,"pos":origin,"target":direct_target.pos,"number":tower.number,"kind":kind,"color":color,"height":0.5+tower.attachments.size()*0.18})
+	_damage(direct_target,float(stats.damage),color,false,cell)
 	var frost: float = float(effects.get("frost",0.0))
 	if frost > 0.0 and float(target.hp)>0.0:
 		target.slow_time = 2.0
@@ -927,8 +1041,7 @@ func _step(dt: float) -> void:
 	active_effects = active_effects.filter(func(effect: Dictionary) -> bool: return float(effect.remaining)>0.0)
 	_spawn_clock -= dt
 	if spawned < spawn_total and _spawn_clock <= 0.0:
-		_spawn()
-		_spawn_clock = float(wave_stats().spawn_interval)
+		_spawn_clock = _spawn()
 	var global_slow: float = 0.4 if _has_effect("freeze") else 1.0
 	for enemy in enemies:
 		if float(enemy.hp) <= 0.0: continue
@@ -940,6 +1053,7 @@ func _step(dt: float) -> void:
 		enemy.slow_time = maxf(0.0,float(enemy.slow_time)-dt)
 		if float(enemy.slow_time)<=0.0: enemy.slow = 1.0
 		enemy.progress = float(enemy.progress) + float(enemy.speed)*slow*dt
+		_try_blink(enemy,slow)
 		enemy.pos = position_on_route(float(enemy.progress))
 		if float(enemy.progress) >= route_length:
 			enemy.hp = 0.0
@@ -951,7 +1065,7 @@ func _step(dt: float) -> void:
 			AchievementFacts.count(achievement_stats,"core_damage",core_damage)
 			if kind == "boss": AchievementFacts.count(achievement_stats,"boss_leaks")
 			health -= core_damage
-			_emit("leak", {"pos":enemy.pos,"text":"%s: -%d CORE" % [kind.to_upper(),core_damage],"color":Color("ff7289")})
+			_emit("leak", {"pos":enemy.pos,"kind":kind,"text":"%s: -%d CORE" % [kind.to_upper(),core_damage],"color":Color("ff7289")})
 	if health <= 0.0:
 		health = 0.0
 		phase = "lost"
@@ -1007,6 +1121,8 @@ func save_data() -> Dictionary:
 		"settled":_settled,"rewarded_units":_rewarded_units.duplicate(),"locked_puzzle":_locked_puzzle,"locked_combat":_locked_combat,
 		"towers":[],"enemies":[],"route":[],"combat_report":combat_report.duplicate(true),"achievement_stats":achievement_stats.duplicate(true)
 	}
+	# A missing field keeps already-launched saves on their original spawn schedule.
+	if _battle_plan_version != 0: state.battle_plan_version = _battle_plan_version
 	for tower: Dictionary in towers.values():
 		var saved: Dictionary = tower.duplicate(true)
 		var aim: Vector2 = tower.aim
@@ -1056,8 +1172,22 @@ func load_data(data: Dictionary) -> bool:
 		if not tower is Dictionary or not tower.get("aim") is Array or tower.aim.size()!=2: return false
 		if not tower.get("attachments") is Array or tower.attachments.size()>5: return false
 		if int(tower.get("cell",-1))<0 or int(tower.cell)>=81 or int(tower.get("number",0))<1 or int(tower.number)>9: return false
+	var saved_plan: Variant = state.get("battle_plan_version",0)
+	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0]: return false
+	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
+	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
+	var saved_slots: Array = saved_encounter.get("slots",[])
+	var saved_route_length: float = 0.0
+	for i in range(1,state.route.size()):
+		var previous: Array = state.route[i-1]
+		var next: Array = state.route[i]
+		saved_route_length += Vector2(float(previous[0]),float(previous[1])).distance_to(Vector2(float(next[0]),float(next[1])))
 	for enemy in state.enemies:
 		if not enemy is Dictionary or not enemy.get("pos") is Array or enemy.pos.size()!=2: return false
+		if enemy.has("shield_ready") and (not enemy.shield_ready is bool or not saved_slots.has("shield_escort") or enemy.get("kind","") != "tank"): return false
+		if enemy.has("blink_ready") or enemy.has("blink_landing"):
+			if not saved_slots.has("blink_runner") or enemy.get("kind","") != "runner" or not enemy.get("blink_ready") is bool or not (enemy.get("blink_landing") is int or enemy.get("blink_landing") is float): return false
+			if not is_equal_approx(float(enemy.blink_landing),minf(6.5,saved_route_length*0.40)): return false
 	# Everything below is assignment from a validated own-format save.
 	phase = str(state.phase)
 	round_no = int(state.round_no)
@@ -1085,6 +1215,7 @@ func load_data(data: Dictionary) -> bool:
 	kills = int(state.kills)
 	spawned = int(state.spawned)
 	spawn_total = int(state.spawn_total)
+	_battle_plan_version = int(saved_plan)
 	items.assign(state.items.duplicate(true))
 	chests.assign(state.chests.duplicate(true))
 	active_effects.assign(state.active_effects.duplicate(true))

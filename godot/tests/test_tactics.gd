@@ -62,6 +62,8 @@ func _test_forecasts() -> void:
 		run.combat_difficulty = difficulty
 		var factors: Array = difficulty_factors[difficulty]
 		for round_no in range(1,51):
+			# These two Hard-only plans have dedicated timing, forecast, and resume coverage.
+			if difficulty == "hard" and round_no in [5,10]: continue
 			run.round_no = round_no
 			for corruption in [0,1,7]:
 				run.corruption = corruption

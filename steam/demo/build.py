@@ -26,7 +26,7 @@ def stage_project(project: Path) -> None:
     old_name = 'config/name="Sudoku Defense"'
     if settings.count(old_name) != 1:
         raise RuntimeError("Verify the base game's project identity before exporting the demo")
-    config.write_text(settings.replace(old_name, 'config/name="Sudoku Defense Demo"'), encoding="utf-8")
+    config.write_text(settings.replace(old_name, 'config/name="Sudoku Defense Demo Hard Siege QA"'), encoding="utf-8")
     # Keep the only launch scene wired to the demo (including manual scene reloads).
     scene = project / "scenes/main.tscn"
     content = scene.read_text(encoding="utf-8")
