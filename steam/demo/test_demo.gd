@@ -118,7 +118,7 @@ func exercise() -> void:
 	scene._show_menu(true)
 	var shield_button := find_button("Hard Siege 5 · Shield Escort")
 	check(shield_button != null and find_button("Hard Siege 10 · Boss Ambush") != null,"Both Hard encounters are accessible from the demo menu")
-	var trial_names := {5:"Hard Siege 5 · Shield Escort",10:"Hard Siege 10 · Boss Ambush",15:"Hard Siege 15 · Breakthrough"}
+	var trial_names := {5:"Hard Siege 5 · Shield Escort",10:"Hard Siege 10 · Boss Ambush",15:"Hard Siege 15 · Breakthrough",20:"Hard Siege 20 · Double Breach"}
 	for trial_round: int in trial_names:
 		var name_text: String = trial_names[trial_round]
 		var trial_button := find_button(name_text)

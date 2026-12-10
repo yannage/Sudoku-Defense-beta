@@ -116,7 +116,7 @@ func _launch_context() -> Dictionary:
 		"native_export": OS.has_feature("template") and not OS.has_feature("web") and OS.get_name() in ["Windows", "Linux"],
 		"editor": Engine.is_editor_hint() or OS.has_feature("editor"),
 		"headless": DisplayServer.get_name() == "headless",
-		"disabled": OS.get_environment("SUDOKU_DISABLE_STEAM") == "1" or not OS.get_environment("SUDOKU_TEST_PROFILE").is_empty(),
+		"disabled": OS.has_feature("hard_siege_review") or OS.get_environment("SUDOKU_DISABLE_STEAM") == "1" or not OS.get_environment("SUDOKU_TEST_PROFILE").is_empty(),
 		"arguments": args,
 		"steam_app_id": OS.get_environment("SteamAppId"),
 		"steam_game_id": OS.get_environment("SteamGameId"),

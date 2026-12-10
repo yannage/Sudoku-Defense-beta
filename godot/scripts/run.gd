@@ -18,6 +18,7 @@ const ENCOUNTER_PLAN_V1 := 1
 const ENCOUNTER_PLAN_V2 := 2
 const ENCOUNTER_PLAN_V3 := 3
 const ENCOUNTER_PLAN_V4 := 4
+const ENCOUNTER_PLAN_V5 := 5
 const BLINK_CHARGE_DISTANCE := 0.9
 const BLINK_MIN_CLEARANCE := 1.75
 const BLINK_COLOR := Color("deb2ff")
@@ -66,6 +67,25 @@ const HARD_ENCOUNTERS_V4 := {
 		"runner_factor":1.76,
 		"escort_factor":1.19,
 		"note":"A shielded escort and mid-wave boss occupy your front line. Two violet runners then jump to the marked tile, followed by a last rush. Keep coverage beyond the marker; Frost can delay jumps."
+	}
+}
+# Hard Siege polish preserves prior battle plans for suspended waves.
+# Round 5 tests coverage, not raw DPS. Round 20 reuses earned mechanics under
+# sustained pressure instead of hiding a health increase behind the boss.
+const HARD_ENCOUNTERS_V5 := {
+	5: {
+		"slots":["grunt","grunt","swarm","grunt","shield_escort","runner","runner","grunt","swarm","grunt","shield_escort","runner","runner","swarm","grunt","grunt","boss"],
+		"delays":{3:0.60,4:0.16,5:0.10,6:0.80,9:0.42,10:0.16,11:0.10,12:0.88,15:1.14},
+		"runner_factor":2.24,
+		"escort_factor":1.80,
+		"note":"Two tight packs put Cyan Shields in front of fast runners. Use Frost or splash to break each pack, and put a tower on First farther along the route."
+	},
+	20: {
+		"slots":["grunt","grunt","swarm","grunt","runner","shield_escort","blink_runner","runner","grunt","swarm","runner","grunt","boss","shield_escort","blink_runner","runner","swarm","grunt","grunt","tank","runner","runner","swarm","grunt","grunt","swarm","grunt"],
+		"delays":{4:0.38,5:0.18,6:0.20,7:0.95,11:0.24,12:0.24,13:0.18,14:0.22,15:0.86,19:0.20,20:0.15,21:0.95},
+		"runner_factor":1.82,
+		"escort_factor":1.34,
+		"note":"Two violet blink threats are separated by an escorted boss. Reserve coverage beyond the landing marker; leave some towers on First while others focus the boss."
 	}
 }
 const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
@@ -816,7 +836,7 @@ func wave_stats() -> Dictionary:
 func _upcoming_plan_version(total: int) -> int:
 	if combat_difficulty != "hard": return 0
 	if round_no == 15 and not _encounter_for(ENCOUNTER_PLAN_V4,total).is_empty(): return ENCOUNTER_PLAN_V4
-	if round_no == 5 and not _encounter_for(ENCOUNTER_PLAN_V3,total).is_empty(): return ENCOUNTER_PLAN_V3
+	if not _encounter_for(ENCOUNTER_PLAN_V5,total).is_empty(): return ENCOUNTER_PLAN_V5
 	return ENCOUNTER_PLAN_V2 if not _encounter_for(ENCOUNTER_PLAN_V2,total).is_empty() else 0
 
 func _encounter_for(plan_version: int, total: int) -> Dictionary:
@@ -830,6 +850,7 @@ func _encounter_for_state(plan_version: int, total: int, round_number: int, diff
 		ENCOUNTER_PLAN_V2: plans = HARD_ENCOUNTERS_V2
 		ENCOUNTER_PLAN_V3: plans = HARD_ENCOUNTERS_V3
 		ENCOUNTER_PLAN_V4: plans = HARD_ENCOUNTERS_V4
+		ENCOUNTER_PLAN_V5: plans = HARD_ENCOUNTERS_V5
 	var encounter: Dictionary = plans.get(round_number,{})
 	return encounter if not encounter.is_empty() and encounter.slots.size() == total else {}
 
@@ -1252,7 +1273,7 @@ func load_data(data: Dictionary) -> bool:
 		if not tower.get("attachments") is Array or tower.attachments.size()>5: return false
 		if int(tower.get("cell",-1))<0 or int(tower.cell)>=81 or int(tower.get("number",0))<1 or int(tower.number)>9: return false
 	var saved_plan: Variant = state.get("battle_plan_version",0)
-	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0,4.0]: return false
+	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0,4.0,5.0]: return false
 	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
 	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
 	var saved_slots: Array = saved_encounter.get("slots",[])

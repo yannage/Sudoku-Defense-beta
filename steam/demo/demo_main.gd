@@ -34,7 +34,7 @@ func _show_menu(initial: bool = false) -> void:
 	var box := _modal(620,650)
 	box.add_child(label("Sudoku Defense Demo",32,WHITE))
 	box.add_child(label("HARD SIEGE PLAYTEST · CHAIN RELAY",14,AMBER))
-	var intro := label("Try Hard Siege with a stocked Gear bag. Equip Livewire Crowns on three separate towers to unlock Chain Relay. Spread them along the route for one extra jump.",18,MUTED)
+	var intro := label("Start at any featured Hard Siege wave with a stocked Gear bag. Compare one stacked tower against covering two stretches. Wave Intel explains what’s coming, and three separate Livewire Crowns unlock Chain Relay.",18,MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
 	var guide := button("Play the guided first wave",_start_demo_guide,true)
@@ -43,6 +43,7 @@ func _show_menu(initial: bool = false) -> void:
 	box.add_child(button("Hard Siege 5 · Shield Escort",_start_hard_trial.bind(5)))
 	box.add_child(button("Hard Siege 10 · Boss Ambush",_start_hard_trial.bind(10)))
 	box.add_child(button("Hard Siege 15 · Breakthrough",_start_hard_trial.bind(15)))
+	box.add_child(button("Hard Siege 20 · Double Breach",_start_hard_trial.bind(20)))
 	box.add_child(button("Settings",_show_settings.bind(true)))
 	box.add_child(button("View the full game on Steam",_view_full_game))
 	box.add_child(button("Quit demo",_request_quit))
@@ -60,7 +61,7 @@ func _start_fresh_board() -> void:
 	_start_run()
 
 func _start_hard_trial(round_number: int) -> void:
-	if round_number not in [5,10,15]: return
+	if round_number not in [5,10,15,20]: return
 	_start_run()
 	# Fixed seed and single-wave cap make stacking and spreading comparable.
 	run.new_run(1023,{"mode":"freeplay","puzzle_difficulty":"hard","combat_difficulty":"hard","solve_pace":"untimed"})

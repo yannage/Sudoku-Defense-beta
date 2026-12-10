@@ -202,6 +202,10 @@ func _ready() -> void:
 	_show_menu(true)
 	_refresh()
 	if "--smoke-test" in OS.get_cmdline_user_args(): print("SUDOKU_DEFENSE_READY version=" + str(ProjectSettings.get_setting("application/config/version")))
+	if OS.has_feature("hard_siege_review") and "--smoke-test" in OS.get_cmdline_user_args():
+		if OS.get_user_data_dir().get_file() == "Sudoku Defense Hard Siege Beta" and not bool(platform_status.available):
+			print("HARD_SIEGE_ISOLATED_PROFILE_READY")
+		else: push_error("Hard Siege Beta is not isolated from production data")
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
@@ -2015,7 +2019,7 @@ func _show_menu(initial: bool = false) -> void:
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	setup.add_theme_constant_override("separation",10)
 	columns.add_child(setup)
-	setup.add_child(label("NEW RUN",11,MINT))
+	setup.add_child(label("HARD SIEGE BETA · SEPARATE SAVE" if OS.has_feature("hard_siege_review") else "NEW RUN",11,MINT))
 	var title_row := HBoxContainer.new()
 	setup.add_child(title_row)
 	var title := label("SUDOKU DEFENSE",34,WHITE)
@@ -2174,14 +2178,15 @@ func _show_wave_intel() -> void:
 	var roles := {"grunt":"Steady pressure on your defenses.","runner":"Fast movers. Cover the route to the exit.","swarm":"Low health. Rapid fire clears them quickly.","tank":"High health. Strongest targeting concentrates fire.","shield_escort":"Draws one nearby ally’s direct hit. Splash bypasses it.","blink_runner":"Jumps once to the violet marker. Frost delays the jump; use downstream coverage.","boss":"Heavy health and core damage. Prepare concentrated fire."}
 	for group: Dictionary in forecast.groups:
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel",style(PANEL,AMBER if str(group.kind) == "boss" else Color("304955")))
+		var accent: Color = {"boss":AMBER,"shield_escort":Color("9ef8ff"),"blink_runner":RunScript.BLINK_COLOR}.get(str(group.kind),Color("304955"))
+		card.add_theme_stylebox_override("panel",style(PANEL,accent))
 		card.set_meta("forecast_kind",str(group.kind))
 		card.set_meta("forecast_group",group.duplicate(true))
 		box.add_child(card)
 		var details := VBoxContainer.new()
 		details.add_theme_constant_override("separation",5)
 		card.add_child(details)
-		details.add_child(label("%d × %s" % [int(group.count),str(names.get(str(group.kind),str(group.kind).capitalize()))],20,AMBER if str(group.kind) == "boss" else WHITE))
+		details.add_child(label("%d × %s" % [int(group.count),str(names.get(str(group.kind),str(group.kind).capitalize()))],20,accent if str(group.kind) in ["boss","shield_escort","blink_runner"] else WHITE))
 		details.add_child(label("%.1f HP  ·  %.2f speed  ·  %d core damage" % [float(group.health),float(group.speed),int(group.core_damage)],15,MINT))
 		details.add_child(label(str(roles.get(str(group.kind),"")),15,MUTED))
 	box.add_child(label(_controller_hint("Stats reflect current corruption. Planting a wrong number increases enemy health. Set each tower's target in its workshop.\n\nB / Escape closes this panel. Launch the wave from the board when ready."),15,MUTED))
