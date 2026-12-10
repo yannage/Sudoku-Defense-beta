@@ -8,6 +8,7 @@ const POLICIES: Array[String] = ["family_spread", "tower_stack", "power_spread",
 var checks: int = 0
 var failures: Array[String] = []
 var battle_limit: int = 180
+var round_limit: int = 50
 var module_cap: int = 0
 var observations: Array[Dictionary] = []
 
@@ -16,6 +17,7 @@ func _initialize() -> void:
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--case="): requested_case = argument.trim_prefix("--case=")
 		if argument.begins_with("--module-cap="): module_cap = maxi(0,int(argument.trim_prefix("--module-cap=")))
+		if argument.begins_with("--round-limit="): round_limit = clampi(int(argument.trim_prefix("--round-limit=")),1,50)
 		if argument.begins_with("--battle-limit="): battle_limit = clampi(int(argument.trim_prefix("--battle-limit=")), 30, 600)
 	if not requested_case.is_empty():
 		var fields: PackedStringArray = requested_case.split(",")
@@ -27,7 +29,7 @@ func _initialize() -> void:
 			push_error("Invalid case: use an integer seed, easy/medium/hard difficulties, a known policy and 1–81 placements")
 			quit(2)
 			return
-		_record("CASE", _campaign(int(fields[0]), fields[1], fields[2], int(fields[3]), 1 if fields[2] == "starter" else 50, fields[4]))
+		_record("CASE", _campaign(int(fields[0]), fields[1], fields[2], int(fields[3]), 1 if fields[2] == "starter" else round_limit, fields[4]))
 		_finish()
 		return
 	var seeds: Array[int] = []

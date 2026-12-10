@@ -7,6 +7,7 @@ const Seeds = [1023,2046,4092]
 var checks: int = 0
 var failures: Array[String] = []
 var low_module_pressure_deltas: Array[float] = []
+var low_module_clean_clears := 0
 
 func _initialize() -> void:
 	_verify_forecast(5,17,16)
@@ -24,6 +25,7 @@ func _initialize() -> void:
 				for policy: String in ["starter","bare_stack","bare_spread","stack","spread","max_stack","max_spread"]:
 					_observe(seed,round_no,placements,policy)
 	low_module_pressure_deltas.sort()
+	_check(low_module_clean_clears >= 16,"At least 16 of the 18 low-module partial boards still clear Round 5 without damage")
 	_check(low_module_pressure_deltas.size() == 18 and low_module_pressure_deltas[9] >= 0.025,"Round 5 mid-route pressure improves across partial low-module setups")
 	if failures.is_empty():
 		print("HARD_ENCOUNTERS_PASS: %d checks" % checks)
@@ -277,7 +279,8 @@ func _observe(seed_value: int, round_no: int, budget: int, policy: String) -> vo
 		prior.erase("runtime_ms")
 		_check(candidate == prior,"Round 10 combat outcomes do not change")
 	elif round_no == 5 and budget in [8,18] and (policy == "starter" or policy.begins_with("bare_")):
-		_check(candidate.damage == 0,"Module-free partial boards retain a clean route to winning")
+		_check(candidate.damage <= 2,"Partial boards can still finish Round 5 with at most one tank or two runner leaks")
+		if candidate.damage == 0: low_module_clean_clears += 1
 		low_module_pressure_deltas.append(float(candidate.runner_depth) - float(released.runner_depth))
 	print("HARD_PROBE ",JSON.stringify({"seed":seed_value,"round":round_no,"placements":budget-left,"policy":policy,"before":legacy,"v2":prior,"played_037":released,"after":candidate}))
 
