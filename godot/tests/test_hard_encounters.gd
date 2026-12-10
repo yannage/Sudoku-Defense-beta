@@ -22,6 +22,9 @@ func _initialize() -> void:
 	_verify_resume()
 	_verify_shield()
 	_verify_blink()
+	if "--schedule-only" in OS.get_cmdline_user_args():
+		_finish("HARD_SCHEDULE_PASS")
+		return
 	for round_no: int in [5,10,15,20]:
 		for seed: int in Seeds:
 			for placements: int in ([7,18,81] if round_no == 15 else [8,18,81]):
@@ -30,8 +33,11 @@ func _initialize() -> void:
 	low_module_pressure_deltas.sort()
 	_check(low_module_clean_clears >= 16,"At least 16 of the 18 low-module partial boards still clear Round 5 without damage")
 	_check(low_module_pressure_deltas.size() == 18 and low_module_pressure_deltas[9] >= 0.025,"Round 5 mid-route pressure improves across partial low-module setups")
+	_finish("HARD_ENCOUNTERS_PASS")
+
+func _finish(marker: String) -> void:
 	if failures.is_empty():
-		print("HARD_ENCOUNTERS_PASS: %d checks" % checks)
+		print("%s: %d checks" % [marker,checks])
 	else:
 		for failure: String in failures: push_error(failure)
 	quit(0 if failures.is_empty() else 1)
@@ -286,7 +292,8 @@ func _verify_r15_budget() -> void:
 		prior.sort()
 		current.sort()
 		_check(prior == current and prior_count == current_count,"R15 preserves HP and enemy type budgets at every tested corruption")
-	_check(_new(16).wave_forecast().slots.is_empty(),"Round 16 does not inherit the Round 15 plan")
+	var subsequent := _new(16)
+	_check(subsequent._upcoming_plan_version(int(subsequent.wave_stats().count)) == Run.ENCOUNTER_PLAN_V6 and not subsequent.wave_forecast().boss,"Round 16 starts its own campaign plan, not the Round 15 breakthrough")
 
 func _enemy(id: int, pos: Vector2, progress: float) -> Dictionary:
 	return {"id":id,"pos":pos,"progress":progress,"hp":100.0,"max_hp":100.0,"slow":1.0,"slow_time":0.0,"kind":"runner"}
