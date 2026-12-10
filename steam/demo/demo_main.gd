@@ -1,7 +1,6 @@
 extends "res://scripts/main.gd"
 
 const DemoGuide = preload("res://demo/demo_guide.gd")
-const TrialLoot = preload("res://scripts/loot.gd")
 const STORE_PAGE := "https://store.steampowered.com/app/3721150/"
 
 func _ready() -> void:
@@ -31,19 +30,14 @@ func _show_menu(initial: bool = false) -> void:
 	if has_active_run and not initial:
 		_show_pause_menu()
 		return
-	var box := _modal(620,650)
+	var box := _modal(620,600)
 	box.add_child(label("Sudoku Defense Demo",32,WHITE))
-	box.add_child(label("HARD SIEGE PLAYTEST · CHAIN RELAY",14,AMBER))
-	var intro := label("Start at any featured Hard Siege wave with a stocked Gear bag. Compare one stacked tower against covering two stretches. Wave Intel explains what’s coming, and three separate Livewire Crowns unlock Chain Relay.",18,MUTED)
+	var intro := label("Play one board and defend it. Each correct answer grows a tower and helps shape the enemy route.",18,MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
 	var guide := button("Play the guided first wave",_start_demo_guide,true)
 	box.add_child(guide)
 	box.add_child(button("Play a fresh board without guidance",_start_fresh_board))
-	box.add_child(button("Hard Siege 5 · Shield Escort",_start_hard_trial.bind(5)))
-	box.add_child(button("Hard Siege 10 · Boss Ambush",_start_hard_trial.bind(10)))
-	box.add_child(button("Hard Siege 15 · Breakthrough",_start_hard_trial.bind(15)))
-	box.add_child(button("Hard Siege 20 · Double Breach",_start_hard_trial.bind(20)))
 	box.add_child(button("Settings",_show_settings.bind(true)))
 	box.add_child(button("View the full game on Steam",_view_full_game))
 	box.add_child(button("Quit demo",_request_quit))
@@ -56,29 +50,7 @@ func _start_demo_guide() -> void:
 
 func _start_fresh_board() -> void:
 	mode_choice = "freeplay"
-	puzzle_choice = "easy"
-	combat_choice = "easy"
 	_start_run()
-
-func _start_hard_trial(round_number: int) -> void:
-	if round_number not in [5,10,15,20]: return
-	_start_run()
-	# Fixed seed and single-wave cap make stacking and spreading comparable.
-	run.new_run(1023,{"mode":"freeplay","puzzle_difficulty":"hard","combat_difficulty":"hard","solve_pace":"untimed"})
-	run.round_no = round_number
-	run.max_rounds = round_number
-	run.chain_relay_trial = true
-	# Deterministic, trial-only supply. Use a separate RNG so module grants
-	# don't change combat randomization or campaign loot.
-	var gear_rng := RandomNumberGenerator.new()
-	gear_rng.seed = 55567 + round_number
-	for kind in ["electric","electric","electric","frost","frost","rapid","blast","range","power","venom","gravity","nova"]:
-		run.items.append(TrialLoot.make_item(gear_rng,"uncommon",round_number,run._id(),kind,true))
-	world.setup(run)
-	world.set_selected(-1,0)
-	last_phase = run.phase
-	_refresh()
-	_show_wave_intel()
 
 func _show_pause_menu() -> void:
 	var box := _modal(620,620)

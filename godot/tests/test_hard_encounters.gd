@@ -14,6 +14,9 @@ func _initialize() -> void:
 	_verify_forecast(10,20,7)
 	_verify_forecast(15,24,8)
 	_verify_forecast(20,27,12)
+	_verify_campaign_schedule()
+	_verify_mid_campaign_resume()
+	_verify_late_gravity_recovery()
 	_verify_r15_resume()
 	_verify_r15_budget()
 	_verify_resume()
@@ -85,6 +88,103 @@ func _verify_forecast(round_no: int, total: int, boss_slot: int) -> void:
 		var regular: DefenseRun = _new(round_no,1023,difficulty)
 		var unchanged: Dictionary = regular.wave_forecast()
 		_check(unchanged.slots.is_empty() and not unchanged.boss_early and unchanged.encounter_note.is_empty(),"Non-Hard Siege keeps the legacy encounter")
+
+func _verify_campaign_schedule() -> void:
+	var previous_early_blink := 0.0
+	for stage in range(1,51):
+		var model := _new(stage)
+		var base := model.wave_stats()
+		var forecast := model.wave_forecast()
+		var wanted: int = {5:Run.ENCOUNTER_PLAN_V5,10:Run.ENCOUNTER_PLAN_V2,15:Run.ENCOUNTER_PLAN_V4,20:Run.ENCOUNTER_PLAN_V5}.get(stage,Run.ENCOUNTER_PLAN_V6)
+		_check(model._upcoming_plan_version(int(base.count)) == wanted and forecast.slots.size() == int(base.count),"Hard plan covers Round %d" % stage)
+		_check(forecast.boss == (stage % 5 == 0) and (forecast.boss or not forecast.boss_early),"Round %d boss label follows the actual lineup" % stage)
+		var prior_counts: Dictionary = {}
+		var actual_counts: Dictionary = {}
+		model.advance_phase()
+		model.advance_phase()
+		_check(model._battle_plan_version == wanted,"Actual launch chooses preview plan at Round %d" % stage)
+		for index in range(int(base.count)):
+			var base_slot := model._enemy_blueprint(index,int(base.count),base)
+			var planned_slot: Dictionary = forecast.slots[index]
+			var delay := model._spawn()
+			var live: Dictionary = model.enemies.back()
+			var kind: String = base_slot.kind
+			prior_counts[kind] = int(prior_counts.get(kind,0)) + 1
+			kind = live.kind
+			actual_counts[kind] = int(actual_counts.get(kind,0)) + 1
+			_check(live.kind == planned_slot.kind and is_equal_approx(float(live.hp),float(planned_slot.health)) and is_equal_approx(float(live.speed),float(planned_slot.speed)) and is_equal_approx(delay,float(planned_slot.delay_after)),"Forecast and spawn agree at %d/%d" % [stage,index])
+			if live.has("blink_ready"):
+				_check(float(live.blink_landing) < model.route_length-Run.BLINK_MIN_CLEARANCE,"Blink cannot spawn at the exit")
+		if wanted == Run.ENCOUNTER_PLAN_V6:
+			_check(actual_counts == prior_counts,"V6 keeps the whole roster, health, and rewards budget at Round %d" % stage)
+			if stage >= 21:
+				var landing := model._blink_landing_for(model._encounter_for(wanted,int(base.count)),40.0)
+				_check(landing >= previous_early_blink and landing <= 40.0*0.615,"Deep blink marker grows safely across the late campaign")
+				previous_early_blink = landing
+		for difficulty: String in ["easy","medium"]:
+			var normal := _new(stage,1023,difficulty)
+			var neutral := normal.wave_forecast()
+			_check(neutral.slots.is_empty() and neutral.encounter_note.is_empty(),"Neither easier difficulty adopts the Hard-only schedule")
+
+func _verify_mid_campaign_resume() -> void:
+	var previous := _new(44)
+	previous.advance_phase()
+	previous.advance_phase()
+	previous._battle_plan_version = 0
+	for i in range(9): previous._spawn()
+	var old := Run.new()
+	_check(old.load_data(JSON.parse_string(JSON.stringify(previous.save_data()))) and old._battle_plan_version == 0,"Retail legacy mid-wave save continues without new blink or escort rules")
+	_check(is_equal_approx(old._spawn(),float(previous.wave_stats().spawn_interval)) and not old.enemies.back().has("blink_ready"),"Old saved Round 44 preserves the original pending enemy")
+	var current := _new(44)
+	current.advance_phase()
+	current.advance_phase()
+	for i in range(9): current._spawn()
+	var resumed := Run.new()
+	_check(resumed.load_data(JSON.parse_string(JSON.stringify(current.save_data()))) and resumed._battle_plan_version == Run.ENCOUNTER_PLAN_V6,"New late plan and deeper blink resume through the normal JSON save")
+	_check(is_equal_approx(current._spawn(),resumed._spawn()) and current.enemies.back().kind == resumed.enemies.back().kind,"Reload preserves the next new-wave slot")
+	var blink_seen := false
+	for enemy in resumed.enemies:
+		if enemy.has("blink_ready"):
+			blink_seen = true
+			var mark: float = float(enemy.blink_landing)
+			enemy.progress = 0.95
+			resumed._try_blink(enemy,1.0)
+			_check(enemy.blink_ready,"A late blink has a longer visible wind-up")
+			enemy.progress = minf(2.35,mark*0.46)
+			resumed._try_blink(enemy,0.50)
+			_check(enemy.blink_ready,"Frost delays a late blink too")
+			resumed._try_blink(enemy,1.0)
+			_check(not enemy.blink_ready and is_equal_approx(float(enemy.progress),mark),"Resumed late scout blinks only to its original marker")
+	_check(blink_seen,"Late JSON fixture contains a real blink threat")
+
+func _verify_late_gravity_recovery() -> void:
+	var run := _new(44)
+	var cell := run.board.find(0)
+	run.place(cell,run.solution[cell])
+	run.advance_phase()
+	run.advance_phase()
+	run._spawn()
+	var enemy: Dictionary = run.enemies.back()
+	enemy.progress = 3.0
+	enemy.hp = 3000.0
+	enemy.max_hp = 3000.0
+	enemy.pos = run.position_on_route(3.0)
+	var tower: Dictionary = run.towers[cell]
+	var stats := run._stats_for_tower(tower)
+	stats.effects.gravity = 8.0
+	run._fire(tower,enemy,stats)
+	var pushed: float = float(enemy.progress)
+	_check(pushed < 2.5 and enemy.has("gravity_off_balance_until"),"First late-wave Gravity hit still creates a noticeable shove")
+	run._fire(tower,enemy,stats)
+	_check(is_equal_approx(float(enemy.progress),pushed),"Repeated hits in the same burst cannot pin the enemy")
+	var restored := Run.new()
+	_check(restored.load_data(JSON.parse_string(JSON.stringify(run.save_data()))),"Gravity recovery survives a mid-wave JSON save")
+	run.battle_time = Run.LATE_GRAVITY_OFF_BALANCE_SECONDS + 0.01
+	run._fire(tower,enemy,stats)
+	_check(float(enemy.progress) < pushed and pushed-float(enemy.progress) < float(enemy.speed)*0.30*Run.LATE_GRAVITY_OFF_BALANCE_SECONDS,"Repeated shoves preserve net forward movement even under maximum Frost")
+	var invalid := run.save_data()
+	invalid.state.enemies.back().gravity_off_balance_until = 999.0
+	_check(not restored.load_data(invalid),"A corrupted infinite-duration recovery state is rejected")
 
 func _verify_resume() -> void:
 	var source: DefenseRun = _new(5)

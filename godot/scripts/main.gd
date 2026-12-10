@@ -202,10 +202,6 @@ func _ready() -> void:
 	_show_menu(true)
 	_refresh()
 	if "--smoke-test" in OS.get_cmdline_user_args(): print("SUDOKU_DEFENSE_READY version=" + str(ProjectSettings.get_setting("application/config/version")))
-	if OS.has_feature("hard_siege_review") and "--smoke-test" in OS.get_cmdline_user_args():
-		if OS.get_user_data_dir().get_file() == "Sudoku Defense Hard Siege Beta" and not bool(platform_status.available):
-			print("HARD_SIEGE_ISOLATED_PROFILE_READY")
-		else: push_error("Hard Siege Beta is not isolated from production data")
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
@@ -814,11 +810,6 @@ func _cycle_speed() -> void:
 	game_speed = 2.0 if game_speed == 1.0 else 4.0 if game_speed == 2.0 else 1.0
 	_refresh()
 
-func _chain_relay_status() -> String:
-	if not run.chain_relay_trial: return ""
-	var count: int = run.chain_relay_count()
-	return "Chain Relay active" if count >= RunScript.CHAIN_RELAY_TOWERS else "Chain Relay %d/%d" % [count,RunScript.CHAIN_RELAY_TOWERS]
-
 func _refresh() -> void:
 	phase_detail.add_theme_color_override("font_color",Color("ff9aa9") if penalty_notice_remaining > 0.0 else MUTED)
 	progress.modulate = Color("ff7289") if penalty_notice_remaining > 0.0 else Color.WHITE
@@ -852,8 +843,6 @@ func _refresh() -> void:
 		"prep":
 			var forecast: Dictionary = run.wave_forecast()
 			phase_detail.text = "%d INCOMING%s\nRoute locked · fit gear" % [int(forecast.count)," · BOSS" if bool(forecast.boss) else ""]
-			var relay_text := _chain_relay_status()
-			if not relay_text.is_empty(): phase_detail.text += "\n" + relay_text
 			progress.value = 100
 			next_button.text = "Launch wave"
 		"battle":
@@ -877,7 +866,6 @@ func _refresh() -> void:
 	if run.phase == "prep":
 		var forecast: Dictionary = run.wave_forecast()
 		hud_nodes.intel.text = ("%d incoming%s\nWave intel" % [int(forecast.count)," · BOSS" if bool(forecast.boss) else ""]) if portrait_layout else "Wave intel"
-		if portrait_layout and run.chain_relay_trial: hud_nodes.intel.text = "Wave intel · " + _chain_relay_status()
 		hud_nodes.intel.add_theme_color_override("font_color",AMBER if bool(forecast.boss) else WHITE)
 	reserve_button.text = "Seed %d  +1  ·  6" % selected_number if selected_number>0 else "Buy seed 1  ·  6"
 	reserve_button.disabled = run.credits < 6 or run.phase in ["won","lost"]
@@ -2019,7 +2007,7 @@ func _show_menu(initial: bool = false) -> void:
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	setup.add_theme_constant_override("separation",10)
 	columns.add_child(setup)
-	setup.add_child(label("HARD SIEGE BETA · SEPARATE SAVE" if OS.has_feature("hard_siege_review") else "NEW RUN",11,MINT))
+	setup.add_child(label("NEW RUN",11,MINT))
 	var title_row := HBoxContainer.new()
 	setup.add_child(title_row)
 	var title := label("SUDOKU DEFENSE",34,WHITE)
@@ -2167,10 +2155,6 @@ func _show_wave_intel() -> void:
 	coverage.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	coverage.set_meta("defense_coverage",true)
 	box.add_child(coverage)
-	if run.chain_relay_trial:
-		var relay := label("%s · Equip Livewire Crowns on three separate towers. Once a bolt chains past its source tower’s range, it can jump one more time within another lightning tower’s coverage. Extra jumps flash cyan." % _chain_relay_status(),15,Color("9ef8ff"))
-		relay.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		box.add_child(relay)
 	var route_note := label("Only correct answers during Solve reshape the route. Battle placements keep it fixed. Route length gives enemies more travel time, but coverage determines when towers can fire.",15,MUTED)
 	route_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(route_note)

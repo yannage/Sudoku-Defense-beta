@@ -9,12 +9,14 @@ var checks: int = 0
 var failures: Array[String] = []
 var battle_limit: int = 180
 var round_limit: int = 50
+var campaign_mode: String = "locked"
 var module_cap: int = 0
 var observations: Array[Dictionary] = []
 
 func _initialize() -> void:
 	var requested_case: String = ""
 	for argument in OS.get_cmdline_user_args():
+		if argument == "--campaign-mode": campaign_mode = "campaign"
 		if argument.begins_with("--case="): requested_case = argument.trim_prefix("--case=")
 		if argument.begins_with("--module-cap="): module_cap = maxi(0,int(argument.trim_prefix("--module-cap=")))
 		if argument.begins_with("--round-limit="): round_limit = clampi(int(argument.trim_prefix("--round-limit=")),1,50)
@@ -94,7 +96,7 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 	# Fix puzzle difficulty to isolate combat difficulty and allocation policy.
 	# The bot knows the answers and places instantly; this deliberately omits
 	# human solve time, mistakes, fatigue, and management overhead.
-	run.new_run(seed_value, {"mode": "locked", "puzzle_difficulty": puzzle, "combat_difficulty": difficulty})
+	run.new_run(seed_value, {"mode": campaign_mode, "puzzle_difficulty": puzzle, "combat_difficulty": difficulty})
 	var cleared: int = 0
 	var first_leak: int = 0
 	var leaks: int = 0
@@ -119,6 +121,7 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 		var wave_leaks: int = 0
 		var core_before: float = run.health
 		var boss_depth: float = 0.0
+		var runner_depth: float = 0.0
 		var used: Array[String] = []
 		for tick in range(battle_limit * 10):
 			if run.phase != "battle": break
@@ -128,9 +131,10 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 				if str(event.type) == "leak":
 					wave_leaks += 1
 					if event.kind == "boss": boss_depth = 1.0
-			if stage % 5 == 0:
-				for enemy: Dictionary in run.enemies:
-					if enemy.kind == "boss": boss_depth = maxf(boss_depth,float(enemy.progress)/run.route_length)
+					if event.kind == "runner": runner_depth = 1.0
+			for enemy: Dictionary in run.enemies:
+				if enemy.kind == "boss": boss_depth = maxf(boss_depth,float(enemy.progress)/run.route_length)
+				if enemy.kind == "runner": runner_depth = maxf(runner_depth,float(enemy.progress)/run.route_length)
 		_check(run.phase != "battle", "Wave settles within %d simulated seconds: %s/%s/%d/%d" % [battle_limit, policy, difficulty, seed_value, stage])
 		_check(run.credits >= 0 and run.fragments >= 0, "No overspending")
 		_check_ownership(run)
@@ -138,7 +142,7 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 		if wave_leaks > 0 and first_leak == 0: first_leak = stage
 		battles.append(float(run.battle_time))
 		if stage == 1 or stage % 5 == 0 or run.phase == "lost":
-			snapshots.append({"round": stage, "health": run.health, "core_before": core_before, "leaks": wave_leaks, "boss_depth": snappedf(boss_depth,0.01), "available_modules": available_modules, "equipped_modules": equipped_modules, "max_tower_level": highest_tower_level, "seconds": snappedf(run.battle_time, 0.1), "credits": run.credits, "families": run.family_levels.slice(1), "power": run.passives.power})
+			snapshots.append({"round": stage, "health": run.health, "core_before": core_before, "leaks": wave_leaks, "boss_depth": snappedf(boss_depth,0.01), "runner_depth":snappedf(runner_depth,0.01), "plan":run._battle_plan_version, "available_modules": available_modules, "equipped_modules": equipped_modules, "max_tower_level": highest_tower_level, "seconds": snappedf(run.battle_time, 0.1), "credits": run.credits, "families": run.family_levels.slice(1), "power": run.passives.power})
 		if run.phase == "lost" or run.phase == "battle": break
 		cleared += 1
 		_open_earned_chests(run)
@@ -159,7 +163,7 @@ func _campaign(seed_value: int, difficulty: String, policy: String, placements: 
 	if run.phase == "battle":
 		for enemy: Dictionary in run.enemies:
 			remaining.append({"kind": enemy.kind, "hp": enemy.hp, "max_hp": enemy.max_hp, "progress": enemy.progress, "route_length": run.route_length, "speed": enemy.speed})
-	return {"seed": seed_value, "puzzle": puzzle, "combat": difficulty, "policy": policy, "placement_budget": placements, "module_cap": module_cap, "cleared": cleared, "attempted": battles.size(), "final_phase": run.phase, "core": run.health, "first_leak": first_leak, "leaks": leaks, "battle_minutes": snappedf(total_time / 60.0, 0.01), "longest_battle_seconds": snappedf(peak_time, 0.1), "snapshots": snapshots, "remaining_enemies": remaining}
+	return {"seed": seed_value, "puzzle": puzzle, "combat": difficulty, "mode":campaign_mode, "policy": policy, "placement_budget": placements, "module_cap": module_cap, "cleared": cleared, "attempted": battles.size(), "final_phase": run.phase, "core": run.health, "first_leak": first_leak, "leaks": leaks, "battle_minutes": snappedf(total_time / 60.0, 0.01), "longest_battle_seconds": snappedf(peak_time, 0.1), "snapshots": snapshots, "remaining_enemies": remaining}
 
 func _plant(run: RefCounted, count: int) -> void:
 	# A fixed coprime traversal distributes answers over rows and bands without

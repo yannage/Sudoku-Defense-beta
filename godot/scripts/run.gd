@@ -19,6 +19,8 @@ const ENCOUNTER_PLAN_V2 := 2
 const ENCOUNTER_PLAN_V3 := 3
 const ENCOUNTER_PLAN_V4 := 4
 const ENCOUNTER_PLAN_V5 := 5
+const ENCOUNTER_PLAN_V6 := 6
+const LATE_GRAVITY_OFF_BALANCE_SECONDS := 0.85
 const BLINK_CHARGE_DISTANCE := 0.9
 const BLINK_MIN_CLEARANCE := 1.75
 const BLINK_COLOR := Color("deb2ff")
@@ -101,8 +103,6 @@ var seed_value: int = 1
 var board: Array[int] = []
 var solution: Array[int] = []
 var givens: Array[bool] = []
-const CHAIN_RELAY_TOWERS := 3
-var chain_relay_trial := false
 var towers: Dictionary = {}
 var enemies: Array[Dictionary] = []
 var route: Array[Vector2] = []
@@ -251,7 +251,6 @@ func retry_options() -> Dictionary:
 	return options
 
 func new_run(run_seed: int, options: Dictionary = {}) -> void:
-	chain_relay_trial = false
 	seed_value = run_seed
 	rng.seed = run_seed
 	mode = str(options.get("mode", "campaign"))
@@ -837,13 +836,15 @@ func _upcoming_plan_version(total: int) -> int:
 	if combat_difficulty != "hard": return 0
 	if round_no == 15 and not _encounter_for(ENCOUNTER_PLAN_V4,total).is_empty(): return ENCOUNTER_PLAN_V4
 	if not _encounter_for(ENCOUNTER_PLAN_V5,total).is_empty(): return ENCOUNTER_PLAN_V5
-	return ENCOUNTER_PLAN_V2 if not _encounter_for(ENCOUNTER_PLAN_V2,total).is_empty() else 0
+	if not _encounter_for(ENCOUNTER_PLAN_V2,total).is_empty(): return ENCOUNTER_PLAN_V2
+	return ENCOUNTER_PLAN_V6 if not _encounter_for(ENCOUNTER_PLAN_V6,total).is_empty() else 0
 
 func _encounter_for(plan_version: int, total: int) -> Dictionary:
 	return _encounter_for_state(plan_version,total,round_no,combat_difficulty)
 
 func _encounter_for_state(plan_version: int, total: int, round_number: int, difficulty: String) -> Dictionary:
 	if difficulty != "hard": return {}
+	if plan_version == ENCOUNTER_PLAN_V6: return _hard_campaign_plan(round_number,total)
 	var plans: Dictionary = {}
 	match plan_version:
 		ENCOUNTER_PLAN_V1: plans = HARD_ENCOUNTERS
@@ -853,6 +854,67 @@ func _encounter_for_state(plan_version: int, total: int, round_number: int, diff
 		ENCOUNTER_PLAN_V5: plans = HARD_ENCOUNTERS_V5
 	var encounter: Dictionary = plans.get(round_number,{})
 	return encounter if not encounter.is_empty() and encounter.slots.size() == total else {}
+
+# Cadences drive pressure, not a catch-up stat modifier. Build from the legacy
+# wave's exact kind multiset; only timing, order and fast-unit behavior change.
+# No part of this schedule looks at the player's board, wealth or gear.
+func _hard_campaign_plan(round_number: int, total: int) -> Dictionary:
+	if round_number < 1 or round_number > 50 or round_number in [5,10,15,20]: return {}
+	if total != roundi((12.0 + floorf(round_number * 0.58)) * float(DIFFICULTIES.hard.count)): return {}
+	var boss: bool = round_number % 5 == 0
+	var pool: Array[String] = []
+	var slots: Array[String] = []
+	for index in range(total):
+		pool.append(_legacy_enemy_kind(index,total,boss))
+		slots.append("")
+	var later := float(maxi(0,round_number-20)) / 30.0
+	var phase_offset := round_number % 3
+	var starts: Array[int] = [3 + phase_offset]
+	if round_number >= 6: starts.append(floori(total * 0.51))
+	if round_number >= 29: starts.append(floori(total * 0.78))
+	var delays: Dictionary = {}
+	if boss:
+		var boss_slot := floori(total * 0.47)
+		slots[boss_slot] = "boss"
+		pool.erase("boss")
+		delays[boss_slot] = 0.24
+	for packet_index in range(starts.size()):
+		var cursor: int = starts[packet_index]
+		var escorted := round_number >= 6 and (packet_index == 0 or round_number >= 23)
+		var blinking := round_number >= 11 and (packet_index == 0 or (round_number >= 31 and packet_index == 1))
+		if escorted and pool.has("tank"):
+			slots[cursor] = "shield_escort"
+			pool.erase("tank")
+			delays[cursor] = 0.22 - later * 0.06
+			cursor += 1
+		# Reserve the second runner only if the original wave supplies one.
+		for packet_member in range(2):
+			if not pool.has("runner") or cursor >= total or not slots[cursor].is_empty(): break
+			slots[cursor] = "blink_runner" if blinking and packet_member == 0 else "runner"
+			pool.erase("runner")
+			delays[cursor] = (0.19 - later * 0.07) if packet_member == 0 else (1.00 - later * 0.15)
+			cursor += 1
+	for index in range(total):
+		if slots[index].is_empty(): slots[index] = pool.pop_front()
+	var advice := "Runners arrive together. Cover more than one stretch of the route."
+	if round_number >= 6: advice = "Shield escorts intercept one direct hit. Splash hits the pack around them."
+	if round_number >= 11: advice = "Frost can delay a blink; keep towers on First beyond the violet landing marker."
+	if round_number >= 21:
+		advice = "Watch the deeper blink marker and use downstream coverage. Repeated Gravity shoves weaken."
+		if boss: advice = "Cover the deeper blink marker and leave some towers on First during the early boss. Repeated Gravity shoves weaken."
+	return {"slots":slots,"delays":delays,"note":advice,"runner_factor":1.4+minf(0.57,(round_number-1)*0.012),
+		"escort_factor":1.08+minf(0.42,round_number*0.009),
+		"blink_fraction":0.40 + later * 0.21,"blink_max":6.5 + later * 19.0}
+
+func _legacy_enemy_kind(index: int, total: int, boss: bool) -> String:
+	if boss and index == total-1: return "boss"
+	if index%7 == 5: return "tank"
+	if index%4 == 2: return "runner"
+	if index%5 == 3: return "swarm"
+	return "grunt"
+
+func _blink_landing_for(encounter: Dictionary, length: float) -> float:
+	return minf(float(encounter.get("blink_max",6.5)),length*float(encounter.get("blink_fraction",0.40)))
 
 func wave_forecast() -> Dictionary:
 	var stats: Dictionary = wave_stats()
@@ -874,7 +936,7 @@ func wave_forecast() -> Dictionary:
 	for kind: String in ["grunt","runner","swarm","tank","shield_escort","blink_runner","boss"]:
 		if grouped.has(kind): groups.append(grouped[kind])
 	return {"count":total,"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval),
-		"encounter_note":str(encounter.get("note","")),"boss_early":not encounter.is_empty() and encounter.slots.find("boss") < total-1,"slots":slots}
+		"encounter_note":str(encounter.get("note","")),"boss_early":bool(stats.boss) and not encounter.is_empty() and encounter.slots.find("boss") < total-1,"slots":slots}
 
 # One deterministic description feeds both the preview and live spawning.
 func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dictionary = {}) -> Dictionary:
@@ -888,10 +950,8 @@ func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dict
 		elif kind == "blink_runner":
 			role = kind
 			kind = "runner"
-	elif bool(stats.boss) and index == total-1: kind = "boss"
-	elif index%7 == 5: kind = "tank"
-	elif index%4 == 2: kind = "runner"
-	elif index%5 == 3: kind = "swarm"
+	else:
+		kind = _legacy_enemy_kind(index,total,bool(stats.boss))
 	var hp_factors: Dictionary = {"boss":5.0,"tank":2.3,"runner":0.72,"swarm":0.58,"grunt":1.0}
 	var speed_factors: Dictionary = {"boss":0.47,"tank":0.57,"runner":1.4,"swarm":0.95,"grunt":0.82}
 	var hp: float = float(stats.health) * float(hp_factors[kind]) * (1.0 + corruption*0.075)
@@ -909,7 +969,8 @@ func _core_damage(kind: String) -> int:
 
 func _spawn() -> float:
 	var stats: Dictionary = wave_stats()
-	var blueprint: Dictionary = _enemy_blueprint(spawned,spawn_total,stats,_encounter_for(_battle_plan_version,spawn_total))
+	var encounter := _encounter_for(_battle_plan_version,spawn_total)
+	var blueprint: Dictionary = _enemy_blueprint(spawned,spawn_total,stats,encounter)
 	spawned += 1
 	var kind: String = blueprint.kind
 	var hp: float = float(blueprint.health)
@@ -917,7 +978,7 @@ func _spawn() -> float:
 	if blueprint.get("role","") == "shield_escort":
 		enemy.shield_ready = true
 	elif blueprint.get("role","") == "blink_runner":
-		enemy.blink_landing = minf(6.5,route_length*0.40)
+		enemy.blink_landing = _blink_landing_for(encounter,route_length)
 		enemy.blink_ready = true
 	enemies.append(enemy)
 	_emit("spawn", {"pos":enemy.pos,"kind":kind,"color":Color("ff547d") if kind == "boss" else Color("f2a273")})
@@ -951,7 +1012,11 @@ func _try_blink(enemy: Dictionary, slow: float) -> void:
 	if progress >= landing or landing > route_length-BLINK_MIN_CLEARANCE:
 		enemy.blink_ready = false
 		return
-	if slow < 0.999 or progress < BLINK_CHARGE_DISTANCE: return
+	var charge_distance := BLINK_CHARGE_DISTANCE
+	if _battle_plan_version == ENCOUNTER_PLAN_V6 and round_no >= 21:
+		# Show the destination long enough to read the marker on a deeper jump.
+		charge_distance = clampf(landing*0.46,BLINK_CHARGE_DISTANCE,2.35)
+	if slow < 0.999 or progress < charge_distance: return
 	enemy.blink_ready = false
 	var origin: Vector2 = position_on_route(progress)
 	enemy.progress = landing
@@ -1007,40 +1072,6 @@ func _damage(enemy: Dictionary, amount: float, color: Color, quiet: bool = false
 	if str(enemy.kind) == "boss" or rng.randf() < chance:
 		_add_chest(Loot.roll_rarity(rng,_luck()),enemy.pos)
 
-# Count distinct towers, not modules. Invalid reserve placements cannot relay.
-func chain_relay_count() -> int:
-	if not chain_relay_trial: return 0
-	var count := 0
-	for tower: Dictionary in towers.values():
-		if _is_relay_tower(tower): count += 1
-	return count
-
-func _is_relay_tower(tower: Dictionary) -> bool:
-	if bool(tower.illegal): return false
-	for item: Dictionary in tower.attachments:
-		if item.kind == "electric" and float(item.power) > 0.0: return true
-	return false
-
-func _relay_target(cell: int, origin: Vector2, source_range: float, anchor: Vector2, used: Array[int], reach: float) -> Dictionary:
-	# A relay should extend coverage, not multiply fire at a single choke.
-	if anchor.distance_to(origin) <= source_range or chain_relay_count() < CHAIN_RELAY_TOWERS: return {}
-	var next: Dictionary = {}
-	var nearest := reach
-	for receiver: Dictionary in towers.values():
-		if int(receiver.cell) == cell or not _is_relay_tower(receiver): continue
-		var receiver_pos := cell_position(int(receiver.cell))
-		var receiver_range := float(_stats_for_tower(receiver).range)
-		if anchor.distance_to(receiver_pos) > receiver_range: continue
-		for enemy: Dictionary in enemies:
-			if float(enemy.hp) <= 0.0 or used.has(int(enemy.id)): continue
-			var position: Vector2 = enemy.pos
-			if position.distance_to(receiver_pos) > receiver_range or position.distance_to(origin) <= source_range: continue
-			var distance := position.distance_to(anchor)
-			if distance < nearest or (not next.is_empty() and distance == nearest and int(enemy.id) < int(next.id)):
-				next = enemy
-				nearest = distance
-	return next
-
 func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	var cell: int = int(tower.cell)
 	var origin: Vector2 = cell_position(cell)
@@ -1073,9 +1104,6 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 		var used: Array[int] = [int(target.id)]
 		var reach: float = 1.5+0.06*electric
 		var jump_damage: float = float(stats.damage)*minf(1.0,0.30+0.12*electric)
-		# Direct shield intercepts still behave as before. Do not hit the same
-		# escort again with the bonus if it has already taken the direct hit.
-		var hops := 0
 		for jump in range(mini(7,1+floori(electric))):
 			var next: Dictionary = {}
 			var nearest: float = reach
@@ -1090,14 +1118,7 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 			_damage(next,jump_damage*pow(0.75,jump),Color("c6a0ff"),false,cell)
 			used.append(int(next.id))
 			last = next
-			hops += 1
-		if chain_relay_trial and hops > 0 and _is_relay_tower(tower):
-			if not used.has(int(direct_target.id)): used.append(int(direct_target.id))
-			var relay := _relay_target(cell,origin,float(stats.range),last.pos,used,reach)
-			if not relay.is_empty():
-				var relay_color := Color("9ef8ff")
-				_emit("shot", {"pos":last.pos,"target":relay.pos,"color":relay_color,"kind":"electric","height":0.33,"relay":true})
-				_damage(relay,jump_damage*pow(0.75,hops),relay_color,false,cell)
+
 	var blast: float = float(effects.get("blast",0.0))
 	if blast > 0.0:
 		var radius: float = minf(2.3,0.65+0.12*blast)
@@ -1109,7 +1130,16 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	if gravity > 0.0:
 		for enemy in enemies:
 			if float(enemy.hp)>0.0 and (enemy.pos as Vector2).distance_to(impact)<1.25:
-				enemy.progress = maxf(0.0,float(enemy.progress)-minf(0.8,0.14*gravity)*(0.3 if str(enemy.kind)=="boss" else 1.0))
+				var displacement := minf(0.8,0.14*gravity)*(0.3 if str(enemy.kind)=="boss" else 1.0)
+				if _battle_plan_version == ENCOUNTER_PLAN_V6 and round_no >= 21:
+					# A first shove still pays off. Repeated clumping cannot pin a
+					# late wave for minutes, even under maximum Frost slowdown.
+					var off_balance_until: float = float(enemy.get("gravity_off_balance_until",0.0))
+					if battle_time < off_balance_until: continue
+					if off_balance_until > 0.0 and battle_time < off_balance_until + 1.8:
+						displacement = minf(displacement,float(enemy.speed)*0.30*LATE_GRAVITY_OFF_BALANCE_SECONDS*0.65)
+					enemy.gravity_off_balance_until = battle_time + LATE_GRAVITY_OFF_BALANCE_SECONDS
+				enemy.progress = maxf(0.0,float(enemy.progress)-displacement)
 				enemy.pos = position_on_route(float(enemy.progress))
 		_emit("explosion", {"pos":impact,"radius":1.25,"color":Color("bb9bff"),"kind":"gravity"})
 	var nova: float = float(effects.get("nova",0.0))
@@ -1273,7 +1303,7 @@ func load_data(data: Dictionary) -> bool:
 		if not tower.get("attachments") is Array or tower.attachments.size()>5: return false
 		if int(tower.get("cell",-1))<0 or int(tower.cell)>=81 or int(tower.get("number",0))<1 or int(tower.number)>9: return false
 	var saved_plan: Variant = state.get("battle_plan_version",0)
-	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0,4.0,5.0]: return false
+	if (not saved_plan is int and not saved_plan is float) or float(saved_plan) not in [0.0,1.0,2.0,3.0,4.0,5.0,6.0]: return false
 	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
 	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
 	var saved_slots: Array = saved_encounter.get("slots",[])
@@ -1287,7 +1317,11 @@ func load_data(data: Dictionary) -> bool:
 		if enemy.has("shield_ready") and (not enemy.shield_ready is bool or not saved_slots.has("shield_escort") or enemy.get("kind","") != "tank"): return false
 		if enemy.has("blink_ready") or enemy.has("blink_landing"):
 			if not saved_slots.has("blink_runner") or enemy.get("kind","") != "runner" or not enemy.get("blink_ready") is bool or not (enemy.get("blink_landing") is int or enemy.get("blink_landing") is float): return false
-			if not is_equal_approx(float(enemy.blink_landing),minf(6.5,saved_route_length*0.40)): return false
+			if not is_equal_approx(float(enemy.blink_landing),_blink_landing_for(saved_encounter,saved_route_length)): return false
+		if enemy.has("gravity_off_balance_until"):
+			var until: Variant = enemy.gravity_off_balance_until
+			if int(saved_plan) != ENCOUNTER_PLAN_V6 or int(state.round_no) < 21 or not (until is int or until is float): return false
+			if not is_finite(float(until)) or float(until) < 0.0 or float(until) > float(state.battle_time) + LATE_GRAVITY_OFF_BALANCE_SECONDS + 0.00001: return false
 	# Everything below is assignment from a validated own-format save.
 	phase = str(state.phase)
 	round_no = int(state.round_no)
