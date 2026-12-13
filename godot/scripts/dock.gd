@@ -38,6 +38,7 @@ class TowerDropButton extends Button:
 		module_dropped.emit(str(data.get("item_id", "")))
 
 var run
+var tray = preload("res://scripts/quick_tray.gd").new()
 var current_panel: String = "bag"
 var selected_cell: int = -1
 var _opened: bool = false
@@ -83,6 +84,30 @@ var _confirm_replace := false
 
 func _hint(text: String) -> String:
 	return str(controller_hint.call(text)) if controller_hint.is_valid() else text
+
+func tray_active() -> bool:
+	return _opened and tray.visible
+
+func show_tray(cell: int) -> void:
+	if run.phase not in ["prep","battle"] or not run.towers.has(cell): return
+	cancel_controller_context()
+	_clear_family_preview()
+	_selected_module_ids.clear()
+	_armed_id = ""
+	_focus_target = null
+	if is_instance_valid(_loot_table): _loot_table.hide()
+	if get_viewport().gui_get_focus_owner(): get_viewport().gui_release_focus()
+	current_panel = "tower"
+	_opened = true
+	selected_cell = cell
+	show()
+	_shell.hide()
+	tray.enter(cell)
+
+func _leave_tray() -> void:
+	if not tray.visible: return
+	tray.leave()
+	_shell.show()
 
 func controller_context_active() -> bool:
 	return _opened and controller_workshop_cell >= 0 and current_panel in ["tower","bag"] and selected_cell == controller_workshop_cell and run != null and run.phase == controller_context_phase and run._gear_phase() and run.towers.has(controller_workshop_cell) and is_same(run.towers[controller_workshop_cell],_controller_tower)
@@ -150,6 +175,9 @@ func open_controller_picker(slot: int) -> void:
 	open_panel("bag",controller_workshop_cell,true)
 
 func controller_back() -> bool:
+	if tray_active():
+		tray.go_back()
+		return true
 	if not _opened: return false
 	if current_panel == "camp" and _camp_back(): return true
 	if current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.opening and not _loot_table.reward.is_empty():
@@ -366,6 +394,8 @@ func setup(game_run) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_shell()
+	add_child(tray)
+	tray.setup(self)
 	visible = false
 
 func _build_shell() -> void:
@@ -390,6 +420,7 @@ func _build_shell() -> void:
 	_apply_layout()
 
 func open_panel(kind: String, cell: int = -1, preserve_controller_context: bool = false) -> void:
+	_leave_tray()
 	if not preserve_controller_context: cancel_controller_context()
 	_camp_reset()
 	current_panel = kind
@@ -418,6 +449,7 @@ func _focus_current() -> void:
 			_scroll.ensure_control_visible.call_deferred(_focus_target)
 
 func close_panel(preserve_armed: bool = false) -> void:
+	_leave_tray()
 	_camp_reset()
 	_loadout_key = ""
 	_confirm_replace = false
@@ -447,6 +479,11 @@ func is_open() -> bool:
 	return _opened
 
 func set_selected(cell: int) -> void:
+	if tray_active():
+		if run.towers.has(cell) and run.phase in ["prep","battle"]:
+			if cell != selected_cell: show_tray(cell)
+			return
+		close_panel()
 	if selected_cell != cell: _selected_module_ids.clear()
 	selected_cell = cell
 	if _opened: refresh()
@@ -458,6 +495,9 @@ func clear_armed() -> void:
 
 func refresh(preserve_focus: bool = true) -> void:
 	if not _opened or run == null: return
+	if tray_active():
+		tray.refresh()
+		return
 	_prune_selected_modules()
 	if controller_workshop_cell >= 0 and not controller_context_active(): cancel_controller_context()
 	_shell.set_meta("controller_module_picker",controller_picker_slot >= 0)

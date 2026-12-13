@@ -65,7 +65,7 @@ func _show_menu(initial: bool = false) -> void:
 	setup.add_theme_constant_override("separation",10)
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	columns.add_child(setup)
-	setup.add_child(label("WILD GROWTH    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
+	setup.add_child(label("QUICK TRAY    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
 	setup.add_child(label("Sudoku Defense",35,WHITE))
 	_trial_warning = label("",18,WHITE)
 	_trial_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -261,7 +261,7 @@ func _enter_trial() -> void:
 	if run.phase == "solve":
 		_select(_trial_first_blank(),false,false)
 	else:
-		_toast(_controller_hint("B move Bloom    ·    LT + B shape    ·    Y launch") if controller_used else "Choose a Bloom shape or keep the suggested one, then launch.")
+		_toast(_controller_hint("A Quick Tray    ·    B move Bloom    ·    LT + B shape    ·    Y launch") if controller_used else "Click a tower to fit modules or upgrade it. Choose a Bloom shape, then launch.")
 
 func _trial_first_blank() -> int:
 	for i in 81:

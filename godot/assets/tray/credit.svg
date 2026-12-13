@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="160" height="160" stroke-linejoin="round" stroke-width=".42">
+  <path fill="#754316" stroke="#754316" d="M6 22 40 3 74 22 74 59 40 78 6 59Z"/>
+  <path fill="#f3ab33" stroke="#f3ab33" d="M6 22 40 39 40 75 6 56Z"/>
+  <path fill="#bc721e" stroke="#bc721e" d="M40 39 74 22 74 56 40 75Z"/>
+  <path fill="#ffcc54" stroke="#ffcc54" d="M6 22 40 3 74 22 40 41Z"/>
+  <path fill="#ffe893" stroke="#ffe893" d="M6 22 40 3 40 10 17 23 40 35 40 41Z"/>
+  <path fill="#dc8a22" stroke="#dc8a22" d="M16 22 40 9 64 22 40 35Z"/>
+  <path fill="#fff2a3" stroke="#fff2a3" d="M20 24 40 13 60 24 40 35Z"/>
+  <path fill="#fffcd4" stroke="#fffcd4" d="M20 24 40 13 47 17 27 28Z"/>
+  <path fill="#ffdf67" stroke="#ffdf67" d="M6 22 40 41 40 48 12 32 12 59 6 56Z"/>
+  <path fill="#d98b20" stroke="#d98b20" d="M17 36 33 45 33 62 17 53Z"/>
+  <path fill="#f0a128" stroke="#f0a128" d="M21 42 33 49 33 60 21 53Z"/>
+  <path fill="#95531a" stroke="#95531a" d="M46 45 64 35 64 53 46 63Z"/>
+  <path fill="#c17b29" stroke="#c17b29" d="M46 49 59 42 59 54 46 61Z"/>
+  <path fill="#ffc341" stroke="#ffc341" d="M40 41 74 22 74 28 40 48Z"/>
+  <path fill="#e49228" stroke="#e49228" d="M40 63 74 44 74 51 40 70Z"/>
+  <path fill="#ffcb4d" stroke="#ffcb4d" d="M14 50 40 63 40 70 14 56Z"/>
+  <path fill="#fff3a8" stroke="#fff3a8" d="M32 48 40 44 48 48 40 53Z"/>
+  <path fill="#ffda59" stroke="#ffda59" d="M32 48 40 53 40 64 32 59Z"/>
+  <path fill="#e99e21" stroke="#e99e21" d="M40 53 48 48 48 59 40 64Z"/>
+</svg>

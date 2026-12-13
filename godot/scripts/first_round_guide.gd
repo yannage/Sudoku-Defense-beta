@@ -140,6 +140,7 @@ func observe() -> void:
 		"lost": next = 8
 	if next == step: return
 	step = next
+	if step == 4 and host.dock.tray_active(): host.dock.tray.notify(instruction())
 	match step:
 		1:
 			target_cell = next_blank()
@@ -188,13 +189,15 @@ func instruction() -> String:
 		3:
 			if not needs_module(): return "No spare modules to fit. Launch the wave."
 			if host.dock.is_open():
+				if host.dock.tray_active(): return host._controller_hint("Press A to fit the highlighted module.") if host.controller_used else "Tap a module to fit it."
 				if host.dock.current_panel == "tower": return "Pick an empty + socket on this tower."
 				if host.dock.current_panel == "bag":
 					if host.dock.controller_picker_slot >= 0: return "Choose a module to fit in the socket."
 					return "Choose a module and use Install selected, or open a tower's + socket."
 				return "Close the panel and select a planted tower."
-			return host._controller_hint("Select the marked tower. Press A to open its sockets.") if host.controller_used else "Select the marked tower to open its five sockets."
+			return host._controller_hint("Select the marked tower. Press A to see its modules.") if host.controller_used else "Select the marked tower to see its modules."
 		4:
+			if host.dock.tray_active(): return host._controller_hint("Module fitted · B back to the board") if host.controller_used else "Module fitted · Tap Back to see the route"
 			if host.dock.is_open(): return host._controller_hint("Module fitted. Press B to close the workshop.") if host.controller_used else "Module fitted. Close the workshop to see the route."
 			return "Follow the gold line from entry to exit. Launch the wave when ready."
 		5: return "Towers fire at enemies in range. Any that reach the exit damage your core."

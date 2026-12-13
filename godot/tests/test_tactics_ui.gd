@@ -161,6 +161,9 @@ func exercise_layout(window_size: Vector2i) -> void:
 	# The workshop must retain focus and scroll position when target changes.
 	scene._select(cell,true)
 	await frames(6)
+	check(scene.dock.tray_active(),"Selecting a tower opens Quick Tray")
+	await pad(JOY_BUTTON_DPAD_DOWN)
+	await frames(3)
 	var strongest: Button = find_button(scene.dock._shell,"target:strongest")
 	check(is_instance_valid(strongest),"Tower workshop offers explicit target choices")
 	if not is_instance_valid(strongest): return

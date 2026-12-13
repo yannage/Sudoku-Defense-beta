@@ -129,9 +129,12 @@ func preserved_context() -> void:
 	label = "workshop-context"
 	await fixture("prep")
 	await press(JOY_BUTTON_A)
+	check(scene.dock.tray_active(),"Quick Tray precedes the detailed socket picker")
+	await press(JOY_BUTTON_DPAD_DOWN)
 	await press(JOY_BUTTON_A)
 	var context_cell: int = scene.dock.controller_workshop_cell
 	var picker: int = scene.dock.controller_picker_slot
+	check(context_cell == scene.selected_cell and picker == 0,"Details opens a real picker before interruption")
 	var focused := root.gui_get_focus_owner()
 	scene.steam_platform.overlay_changed.emit(true)
 	await frames()

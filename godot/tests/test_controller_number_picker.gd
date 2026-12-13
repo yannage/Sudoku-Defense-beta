@@ -306,7 +306,13 @@ func exercise_layout(window_size: Vector2i) -> void:
 	scene._select(cell,false,false)
 	await press(JOY_BUTTON_A)
 	check(scene._controller_number_cell == -1 and scene.run.board[cell] == 0,"No-reserve battle cannot open an empty tray or place for free")
-	wrong = 1 if scene.run.solution[cell] != 1 else 2
+	# Select a visible conflict so the test doesn't assume an arbitrary wrong
+	# digit can be detected without consulting the solution.
+	for n in range(1,10):
+		if not scene.run.candidates(cell).has(n):
+			wrong = n
+			break
+	check(not scene.run.candidates(cell).has(wrong),"Emergency fixture has a conflict in the row, column or box")
 	scene.run.inventory[wrong] = 1
 	scene._refresh()
 	await press(JOY_BUTTON_A)
@@ -316,8 +322,20 @@ func exercise_layout(window_size: Vector2i) -> void:
 	check(scene.selected_number == wrong,"A one-item reserve tray cycles safely")
 	var corruption_before: int = scene.run.corruption
 	await press(JOY_BUTTON_A)
+	check_open(cell,"Emergency seed warning")
+	check(scene.run.board[cell] == 0 and scene.run.inventory[wrong] == 1 and scene.run.corruption == corruption_before,"First A on a conflict cannot spend a seed or add corruption")
+	await press(JOY_BUTTON_B)
+	check_closed(cell,"Canceled emergency seed")
+	await press(JOY_BUTTON_A)
+	check_open(cell,"Reopened reserve tray")
+	await press(JOY_BUTTON_A)
+	check(scene.run.board[cell] == 0 and scene.run.inventory[wrong] == 1,"Back discards the old warning before reopening the same square")
+	await press(JOY_BUTTON_A)
 	check_closed(cell,"Battle reserve placement")
 	check(scene.run.board[cell] == wrong and scene.run.inventory[wrong] == 0 and scene.run.corruption == corruption_before+1,"Emergency wrong-number placement preserves reserve consumption and corruption")
+	check(scene.dock.tray_active() and scene.dock.selected_cell == cell,"A confirmed emergency placement opens the new tower directly")
+	await press(JOY_BUTTON_B)
+	check(not scene.reserve_mode and not scene.dock.is_open(),"Back returns to ordinary battle controls")
 
 func exercise() -> void:
 	var had_save := FileAccess.file_exists(RUN_PATH)

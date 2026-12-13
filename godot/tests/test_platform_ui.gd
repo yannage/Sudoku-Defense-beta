@@ -209,6 +209,8 @@ func gameplay_and_practice() -> void:
 	scene._close_overlay()
 	scene._select(cell,false,false)
 	await press(JOY_BUTTON_A)
+	check(scene.dock.tray_active() and scene.run.towers[cell].attachments.is_empty(), "Quick Tray opens without awarding a module equip")
+	await press(JOY_BUTTON_DPAD_DOWN)
 	check(focused_id() == "slot:0", "Controller workshop still focuses first empty socket")
 	await press(JOY_BUTTON_A)
 	check(focused_id().begins_with("item:"), "Socket confirmation still focuses available module")

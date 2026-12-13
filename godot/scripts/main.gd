@@ -125,6 +125,7 @@ var pause_label: Label
 var controls_label: Label
 var reserve_button: Button
 var number_buttons: Array[Button] = []
+var reserve_counts: Array[Label] = []
 var phase_badges: Array[Label] = []
 var mode_choice := "campaign"
 var puzzle_choice := "easy"
@@ -138,6 +139,9 @@ var board_rect := Rect2(246,118,838,562)
 var layout_size := Vector2.ZERO
 var _layout_queued := false
 var _dock_was_open := false
+var _tray_was_open := false
+var _board_hud: Control
+var _reserve_warning := -1
 var _notice_replaces_context := false
 var camera_mode := false
 var _camera_axis := Vector2.ZERO
@@ -290,7 +294,7 @@ func _font(node: Control, pixels: int) -> void:
 	node.add_theme_font_size_override("font_size", pixels)
 
 func positioned(node: Control, rect: Rect2, parent: Node = null) -> void:
-	(parent if parent != null else ui).add_child(node)
+	(parent if parent != null else _board_hud).add_child(node)
 	node.position = rect.position
 	node.size = rect.size
 
@@ -306,6 +310,10 @@ func _build_ui() -> void:
 	drop.host = self
 	drop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui.add_child(drop)
+	_board_hud = Control.new()
+	_board_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(_board_hud)
+	_board_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var top: Panel = hud("top", Panel.new())
 	top.add_theme_stylebox_override("panel", style(Color("0a1722ed"), Color("28414c"), 0))
 	positioned(top, Rect2(0,0,1280,78))
@@ -390,7 +398,7 @@ func _build_ui() -> void:
 	bottom.add_theme_stylebox_override("panel",style(Color("0a1722f5"),Color("28414c"),0))
 	positioned(bottom,Rect2(0,696,1280,104))
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui.move_child(bottom,1) # Background must stay behind the quick tabs moved here on phones.
+	_board_hud.move_child(bottom,0) # Background must stay behind the quick tabs moved here on phones.
 	positioned(hud("plant_caption",label("PLANT A NUMBER",11,MUTED)),Rect2(26,710,170,22))
 	var reserves := hud("reserve_mode",button("Reserve seeds",_toggle_reserve_mode))
 	reserves.tooltip_text = "Show emergency seeds during battle. Start / Menu also opens this action."
@@ -402,6 +410,15 @@ func _build_ui() -> void:
 		b.tooltip_text = "Seed %d · select a square then plant" % n
 		positioned(b,Rect2(215+(n-1)*61,709,54,53))
 		number_buttons.append(b)
+		var stock := label("",13,WHITE)
+		stock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		stock.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var badge := style(Color("081621"),Color("467185"),6)
+		badge.set_content_margin_all(0)
+		stock.add_theme_stylebox_override("normal",badge)
+		b.add_child(stock)
+		stock.hide()
+		reserve_counts.append(stock)
 	_bloom_control = BloomControl.new()
 	_bloom_control.name = "BloomControl"
 	_bloom_control.pressed.connect(_move_bloom)
@@ -443,6 +460,10 @@ func _build_ui() -> void:
 	dock.setup(run)
 	dock.set_reduced_motion(reduced_motion)
 	dock.changed.connect(_action)
+	dock.tray.cycle.connect(_cycle_tower)
+	dock.tray.visibility_changed.connect(_sync_dock_layout,CONNECT_DEFERRED)
+	dock.tray.choose.connect(func(cell: int): _select(cell,false,false))
+	dock.tray.preview_changed.connect(func(radius: float): world.set_tray_focus(dock.tray_active(),radius))
 	dock.closed.connect(func(): armed_item = ""; _release_ui_focus(); _refresh())
 	dock.cell_requested.connect(_inspect_tower)
 	dock.family_preview_requested.connect(_update_family_focus)
@@ -463,7 +484,7 @@ func _build_ui() -> void:
 	)
 	var tools: Button = hud("tools",button("Tools",func(): tools_open = not tools_open; _layout_ui()))
 	positioned(tools,Rect2(0,0,100,72))
-	for child in ui.get_children():
+	for child in _board_hud.get_children():
 		if child is Button: child.focus_mode = Control.FOCUS_NONE
 	for b in number_buttons: b.focus_mode = Control.FOCUS_NONE
 	# Control hit testing follows scene order, not CanvasItem z_index. Keep the
@@ -678,6 +699,9 @@ func _layout_ui() -> void:
 			_place(pause_label,Rect2(260,68,w-480,28)); _font(pause_label,16)
 			_place(notice,Rect2(18,270,188,158)); _font(notice,18)
 			board_rect = Rect2(218,80,w-(578 if open else 406),h-186)
+	_board_hud.visible = not dock.tray_active()
+	var field: Rect2 = dock.tray.set_area(layout_size,portrait_layout)
+	if dock.tray_active(): board_rect = field
 	if world.has_method("set_board_rect"): world.set_board_rect(board_rect)
 	var reserve_rect: Rect2 = number_buttons[0].get_rect()
 	reserve_rect.size.x = 210 if not portrait_layout else minf(330,layout_size.x-40)
@@ -753,6 +777,13 @@ func _style_modal_tree(node: Node) -> void:
 		if node is LineEdit: node.custom_minimum_size.y = 60 if portrait_layout else 36
 	for child in node.get_children(): _style_modal_tree(child)
 
+func _sync_dock_layout() -> void:
+	if not is_inside_tree() or not is_instance_valid(dock): return
+	if dock.is_open() != _dock_was_open or dock.tray_active() != _tray_was_open:
+		_dock_was_open = dock.is_open()
+		_tray_was_open = dock.tray_active()
+		_layout_ui()
+
 func _process(dt: float) -> void:
 	penalty_notice_remaining = maxf(0.0,penalty_notice_remaining-dt)
 	steam_platform.pump(dt)
@@ -763,9 +794,9 @@ func _process(dt: float) -> void:
 	# drag has finished so its pressed Control survives through release.
 	if _controller_pointer_active() and not controller_cursor.button_down and not get_viewport().gui_is_dragging():
 		if dock.controller_mode != controller_used: dock.set_controller_mode(controller_used)
-	if dock.is_open() != _dock_was_open:
-		_dock_was_open = dock.is_open()
-		_layout_ui()
+	if dock.tray_active() and (not is_same(run.towers.get(dock.tray.cell),dock.tray._tower) or run.phase != dock.tray._phase):
+		dock.close_panel()
+	_sync_dock_layout()
 	# A completed puzzle has no remaining placements. Do not consume the
 	# initiating button as Launch, or change phase underneath a live gesture.
 	if run.modern and run.phase == "solve" and has_active_run and not menu_open and not tutorial.active and not manual_pause and not dock.is_open() and not _background_active() and not run.board.has(0) and armed_item.is_empty() and not camera_mode and not seed_pointer.is_active() and not get_viewport().gui_is_dragging():
@@ -777,7 +808,7 @@ func _process(dt: float) -> void:
 		_advance_gameplay(dt * .24 if _boss_beat > 0.0 and not reduced_motion else dt)
 	_boss_beat = maxf(0.0,_boss_beat-dt)
 	if run.phase != "battle": _boss_beat = 0.0
-	if world.has_method("set_panel_open"): world.set_panel_open(dock.is_open())
+	if world.has_method("set_panel_open"): world.set_panel_open(dock.is_open() and not dock.tray_active())
 	_update_attachment_preview()
 	world.tick(minf(dt,0.05))
 	for event in run.drain_events():
@@ -801,6 +832,7 @@ func _process(dt: float) -> void:
 		notice_time -= dt
 		notice.modulate.a = minf(1,notice_time*2)
 		if notice_time <= 0:
+			_reserve_warning = -1
 			notice.hide()
 			_update_context_visibility()
 	ui_elapsed += dt
@@ -809,6 +841,7 @@ func _process(dt: float) -> void:
 		_observe_achievements()
 		_refresh()
 	if run.phase != last_phase:
+		_reserve_warning = -1
 		last_phase = run.phase
 		reserve_mode = false
 		_close_controller_numbers()
@@ -958,6 +991,12 @@ func _refresh() -> void:
 		var b: Button = number_buttons[i]
 		b.visible = run.phase == "solve" or (run.phase == "battle" and (reserve_mode or _controller_number_cell >= 0))
 		var complete: bool = correct_counts[i+1] == 9
+		var stock: Label = reserve_counts[i]
+		stock.visible = run.phase == "battle" and b.visible
+		if stock.visible:
+			stock.text = "×%d" % run.inventory[i+1]
+			stock.add_theme_color_override("font_color",WHITE if run.inventory[i+1] else MUTED)
+			_place(stock, Rect2(b.size.x-28,-6,29,18))
 		var tint: Color = Color("82939a") if complete else COLORS[i]
 		b.tooltip_text = "9 / 9 complete. Tap to highlight. %d emergency reserves for battle." % run.inventory[i+1] if complete else "%d / 9 placed. Tap a square, then %d — or drag %d onto the grid. %d emergency reserves." % [correct_counts[i+1],i+1,i+1,run.inventory[i+1]]
 		# Completed families remain selectable for matching-number highlights,
@@ -1000,8 +1039,11 @@ func _refresh() -> void:
 	if not controller_used and _tower_navigation_active(): controls_label.text = "POINT to aim   CLICK to select / customize   RIGHT-DRAG rotate   ESC menu"
 	if _controller_pointer_active(): controls_label.text = "RS cursor   R3 click   RT drag   LT precision   L3 camera   D-PAD grid"
 	if controller_used: controls_label.text = _controller_hint(controls_label.text)
+	if run.phase == "battle" and controller_used and not reserve_mode and _controller_number_cell < 0 and not dock.is_open() and not camera_mode and not _cleanup_available() and armed_item.is_empty():
+		controls_label.text = _controller_hint("A Quick Tray    X modules    LT + A plant reserve    LB / RB switch")
 	hud_nodes.plant_caption.text = "CHOOSE A NUMBER" if _controller_number_cell >= 0 else "PLANT A NUMBER"
-	hud_nodes.plant_caption.visible = not portrait_layout and layout_size.y >= 700 and run.phase == "solve"
+	if run.phase == "battle": hud_nodes.plant_caption.text = "RESERVE SEEDS"
+	hud_nodes.plant_caption.visible = not portrait_layout and layout_size.y >= 700 and (run.phase == "solve" or (run.phase == "battle" and reserve_mode))
 	hud_nodes.reserve_mode.visible = run.phase == "battle" and _controller_number_cell < 0
 	hud_nodes.reserve_mode.text = ("Done" if portrait_layout else "Done planting") if reserve_mode else "Reserve seeds"
 	var reserve_rect: Rect2 = number_buttons[0].get_rect()
@@ -1041,7 +1083,7 @@ Done to return to planting"
 	tutorial.apply_hud()
 
 func _can_move_bloom() -> bool:
-	return run.modern and run.phase in ["prep","battle"] and not run.bloom_used and run.bloom_box >= 0 and not cleanup_fast and not tutorial.active and _tower_aim_available() and armed_item.is_empty()
+	return run.modern and run.phase in ["prep","battle"] and not run.bloom_used and run.bloom_box >= 0 and not cleanup_fast and not tutorial.active and not dock.is_open() and _tower_aim_available() and armed_item.is_empty()
 
 func _change_shape() -> void:
 	if not _can_move_bloom(): return
@@ -1053,7 +1095,7 @@ func _change_shape() -> void:
 	_refresh()
 
 func _can_switch_rush() -> bool:
-	return run.modern and run.phase == "prep" and not tutorial.active and _tower_aim_available() and armed_item.is_empty()
+	return run.modern and run.phase == "prep" and not tutorial.active and not dock.is_open() and _tower_aim_available() and armed_item.is_empty()
 
 func _switch_rush() -> void:
 	if not _can_switch_rush() or not run.toggle_overgrowth(): return
@@ -1115,8 +1157,8 @@ func _refresh_bloom() -> void:
 			var threat := _wave_warning().trim_prefix("Boss + ").to_upper()
 			if threat == "BOSS INCOMING" or not simple: threat = str(boss.name).to_upper()
 			phase_detail.text = "%d  /  BOSS\n%s" % [int(run.wave_stats().count),threat]
-		if controller_used and not tower_aim._stick_active: controls_label.text = _controller_hint("LB / RB tower    A upgrade    X modules    Y launch    ·    Bloom fires automatically")
-		elif not controller_used: controls_label.text = "Click a tower to upgrade    ·    Bloom fires automatically    ·    Enter launches"
+		if controller_used and not tower_aim._stick_active: controls_label.text = _controller_hint("LB / RB tower    A Quick Tray    X modules    Y launch    ·    Bloom fires automatically")
+		elif not controller_used: controls_label.text = "Click a tower for Quick Tray    ·    Bloom fires automatically    ·    Enter launches"
 	var rect := number_buttons[0].get_rect()
 	var right: float = hud_nodes.speed.position.x - 14.0
 	if portrait_layout: right = layout_size.x - 20.0
@@ -1233,9 +1275,21 @@ func _choose_number(number: int) -> void:
 	selected_number = number
 	world.set_selected(selected_cell,selected_number)
 	if _number_placement_allowed() and not (run.phase == "solve" and _number_complete(number)) and selected_cell >= 0 and not run.givens[selected_cell] and not run.towers.has(selected_cell):
+		# Warn only about visible conflicts. Never reveal the hidden solution.
+		var battle: bool = run.phase == "battle"
+		var key := selected_cell*10+number
+		if battle and run.inventory[number] > 0 and not run.candidates(selected_cell).has(number) and _reserve_warning != key:
+			_toast("Conflict · Choose %d again for an emergency tower (+1 corruption)." % number,false)
+			_reserve_warning = key
+			_refresh()
+			return
+		_reserve_warning = -1
 		var result: Dictionary = run.place(selected_cell,number)
 		if bool(result.get("ok",false)): _close_controller_numbers()
 		_action(result)
+		if battle and result.ok:
+			_open_tower(selected_cell)
+			if not save_failed and not achievement_save_failed: dock.tray.notify("Emergency tower · +1 corruption" if result.illegal else "Tower %d planted" % number,result.illegal)
 	_refresh()
 
 func _controller_number_choices() -> Array[int]:
@@ -1265,6 +1319,7 @@ func _open_controller_numbers(cell: int) -> bool:
 
 func _close_controller_numbers() -> void:
 	if _controller_number_cell < 0: return
+	_reserve_warning = -1
 	_controller_number_cell = -1
 	_controller_number_phase = ""
 	var focused: Control = get_viewport().gui_get_focus_owner()
@@ -1273,6 +1328,7 @@ func _close_controller_numbers() -> void:
 	if controller != null: controller.reset_navigation()
 
 func _cycle_controller_number(step: int) -> void:
+	_reserve_warning = -1
 	var choices: Array[int] = _controller_number_choices()
 	if choices.is_empty():
 		_close_controller_numbers()
@@ -1359,7 +1415,7 @@ func _update_attachment_preview() -> void:
 	var pointer: Vector2 = controller_cursor.cursor_position if _controller_pointer_active() else get_viewport().get_mouse_position()
 	if active:
 		if controller_used and not _controller_pointer_active() and not dragging: cell = selected_cell
-		elif not (dock.is_open() and dock._shell.get_global_rect().has_point(pointer)): cell = world.cell_at_screen(pointer)
+		elif not (dock.is_open() and not dock.tray_active() and dock._shell.get_global_rect().has_point(pointer)): cell = world.cell_at_screen(pointer)
 	if not run.towers.has(cell): cell = -1
 	var allowed: bool = cell >= 0 and _can_attach_module(cell,item_id)
 	var kind: String = str(item.get("kind", "")) if active else ""
@@ -1371,13 +1427,29 @@ func _update_attachment_preview() -> void:
 
 func _update_family_focus(number: int = 0) -> void:
 	var family: int = number
-	if family == 0 and dock.is_open() and dock.current_panel == "tower" and run.towers.has(selected_cell):
+	if family == 0 and dock.is_open() and not dock.tray_active() and dock.current_panel == "tower" and run.towers.has(selected_cell):
 		family = int(run.towers[selected_cell].number)
 	if not dock.is_open(): family = 0
 	if world.has_method("set_family_focus"): world.set_family_focus(family)
 
+func _open_tower(cell: int) -> void:
+	if run.phase in ["prep","battle"]:
+		reserve_mode = false
+		_reserve_warning = -1
+		_close_controller_numbers()
+		cleanup_fast = false
+		tower_aim.cancel()
+		notice.hide()
+		notice_time = 0.0
+		dock.show_tray(cell)
+		if tutorial.active and tutorial.step in [3,4]: dock.tray.notify(tutorial.instruction())
+		if save_failed or achievement_save_failed: dock.tray.notify("Progress not saved. Open Menu to retry.",true)
+	elif controller_used and not _controller_pointer_active(): dock.open_controller_workshop(cell)
+	else: dock.open_panel("tower",cell)
+
 func _select(cell: int, place_now: bool = true, equip_armed: bool = true) -> void:
 	if cell < 0 or cell >= 81: return
+	if selected_cell != cell: _reserve_warning = -1
 	if (place_now or _tower_navigation_active()) and run.towers.has(cell): selected_number = int(run.towers[cell].number)
 	selected_cell = cell
 	world.set_selected(cell,selected_number)
@@ -1392,7 +1464,7 @@ func _select(cell: int, place_now: bool = true, equip_armed: bool = true) -> voi
 				if controller_used and not _controller_pointer_active(): dock.open_panel("tower",cell)
 		else: _toast("Choose a planted tower for this module.",false)
 	elif place_now and run.towers.has(cell):
-		dock.open_panel("tower",cell)
+		_open_tower(cell)
 	elif place_now and selected_number > 0 and not run.givens[cell] and not (run.phase == "solve" and _number_complete(selected_number)):
 		_action(run.place(cell,selected_number))
 	_refresh()
@@ -1432,12 +1504,13 @@ func _tower_navigation_active() -> bool:
 	return (not armed_item.is_empty() or run.phase in ["prep","battle","loot"]) and not reserve_mode
 
 func _tower_aim_available() -> bool:
-	return _camera_window_focused and not _steam_overlay_active and has_active_run and not menu_open and not manual_pause and not camera_mode and not dock.is_open() and _tower_navigation_active() and _controller_number_cell < 0 and (seed_pointer == null or not seed_pointer.is_active()) and not get_viewport().gui_is_dragging()
+	return _camera_window_focused and not _steam_overlay_active and has_active_run and not menu_open and not manual_pause and not camera_mode and (not dock.is_open() or dock.tray_active()) and _tower_navigation_active() and _controller_number_cell < 0 and (seed_pointer == null or not seed_pointer.is_active()) and not get_viewport().gui_is_dragging()
 
 func _tap_board_at(point: Vector2) -> void:
 	var cell: int = world.cell_at_screen(point)
 	# Direct tower clicks retain customization. Clicking toward another tower
 	# through a gap only selects it, without equipping or buying anything.
+	if dock.tray_active() and not run.towers.has(cell): return
 	if _tower_aim_available() and not run.towers.has(cell):
 		var target: int = tower_aim.target_at(point)
 		if target >= 0 and target != selected_cell:
@@ -1481,13 +1554,14 @@ func _cycle_tower(step: int) -> void:
 	var index: int = cells.find(selected_cell)
 	var target: int = cells[posmod(index+step,cells.size())] if index >= 0 else cells[0]
 	_select(target,false,false)
-	if dock.is_open(): dock.open_panel("tower",target)
+	if dock.is_open() and not dock.tray_active(): dock.open_panel("tower",target)
 
 func _toggle_reserve_mode() -> void:
 	if run.phase != "battle": return
 	if dock.is_open(): dock.close_panel()
 	_cancel_camera_controls()
 	reserve_mode = not reserve_mode
+	_reserve_warning = -1
 	_close_controller_numbers()
 	if reserve_mode:
 		# Entering planting cancels targeting, without equipping or losing gear.
@@ -1905,6 +1979,10 @@ func _toggle_pause() -> void:
 	_refresh()
 
 func _toast(text: String, success: bool = true) -> void:
+	_reserve_warning = -1
+	if dock != null and dock.tray_active():
+		dock.tray.notify(text,not success)
+		if success: return
 	notice.text = text
 	notice.add_theme_color_override("font_color",WHITE if success else AMBER)
 	notice_time = 3.8
@@ -1947,6 +2025,8 @@ func _configure_profiles(platform_status: Dictionary) -> void:
 		achievement_save_failed = bool(achievements.get_status().get("save_failed",false))
 
 func _observe_achievements() -> void:
+	# Let a paused edit be undone before sending permanent Steam unlocks.
+	if dock != null and dock.tray_active(): return
 	if tutorial.active or not has_active_run or not cloud_profile_status.get("ok",false): return
 	var was_failed := achievement_save_failed
 	achievements.observe_run(run)
@@ -2503,7 +2583,7 @@ Controller: press L3, use the right stick, R3 to reset, B to finish."),15,MUTED)
 	box.add_child(label("CONTROLLER",12,MINT))
 	var input_label := label(ControllerBindings.help_text(controller.bindings),15,MUTED)
 	box.add_child(input_label)
-	box.add_child(label(_controller_hint("Use the left stick to aim and release to select a tower. A opens its workshop. LB / RB change towers. In the workshop, Y spends credits on one level. Choose + to fit a module for free or a fitted socket to compare, swap or remove it. B goes back.\nX opens Modules. With a tower selected, mark several modules with A and install them with Y. You can also drag a module onto a tower or socket. Start opens Modules, Chests and Camp."),15,MUTED))
+	box.add_child(label(_controller_hint("A opens Quick Tray in Prepare and Battle. Left / right choose a module. A fits it. Y upgrades. X undoes. Use the stick or LB / RB to switch towers. Up selects fitted modules. Down opens Details for swaps and targeting. B goes back. In battle, LT + A opens reserve seeds.\nX opens Modules. With a tower selected, mark several modules with A and install them with Y. You can also drag a module onto a tower or socket. Start opens Modules, Chests and Camp."),15,MUTED))
 	_add_preference_buttons(box)
 	var speed := button("Battle speed: %dx" % int(game_speed),_cycle_speed)
 	speed.pressed.connect(func(): speed.text = "Battle speed: %dx" % int(game_speed))
@@ -2700,6 +2780,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_B and _can_move_bloom():
 			_move_bloom()
 			get_viewport().set_input_as_handled()
+		elif event.keycode in [KEY_SPACE,KEY_KP_ENTER] and not manual_pause and armed_item.is_empty() and run.towers.has(selected_cell) and run.phase in ["prep","battle"]: _open_tower(selected_cell)
 		elif event.keycode == KEY_ENTER: _advance()
 		elif event.keycode == KEY_H and not hud_nodes.hint.disabled: _action(run.hint(selected_cell))
 		elif event.keycode == KEY_LEFT: _move_selection(Vector2i.LEFT)
@@ -2712,6 +2793,16 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and not event.pressed: _camera_keys.erase(event.keycode)
+	if event is InputEventKey and event.pressed and dock.tray_active() and not menu_open:
+		var moves := {KEY_LEFT:Vector2i.LEFT,KEY_RIGHT:Vector2i.RIGHT,KEY_UP:Vector2i.UP,KEY_DOWN:Vector2i.DOWN}
+		var actions := {KEY_ENTER:"confirm",KEY_KP_ENTER:"confirm",KEY_SPACE:"confirm",KEY_X:"gear",KEY_Y:"advance",KEY_Q:"previous",KEY_E:"next",KEY_ESCAPE:"cancel"}
+		if moves.has(event.keycode) or actions.has(event.keycode):
+			get_viewport().set_input_as_handled()
+			if event.echo or get_viewport().gui_is_dragging(): return
+			_pointer_activity()
+			if moves.has(event.keycode): dock.tray.navigate(moves[event.keycode])
+			else: _controller_action(actions[event.keycode])
+			return
 	if controller_cursor != null and controller_cursor.owns_event(event): return
 	if event is InputEventKey and event.pressed:
 		_pointer_activity()
@@ -2832,6 +2923,7 @@ func _controller_buttons(scope: Control) -> Array[Control]:
 	return buttons
 
 func _controller_navigate(direction: Vector2i) -> void:
+	if dock.tray_active() and get_viewport().gui_is_dragging(): return
 	if camera_mode: return
 	if _controller_number_cell >= 0:
 		_cycle_controller_number(1 if direction.x > 0 or direction.y > 0 else -1)
@@ -2855,7 +2947,8 @@ func _controller_navigate(direction: Vector2i) -> void:
 		if has_active_run and not manual_pause: _move_selection(direction)
 		return
 	if dock.is_open() and not menu_open:
-		dock.navigate_focus(direction)
+		if dock.tray_active(): dock.tray.navigate(direction)
+		else: dock.navigate_focus(direction)
 		return
 	var buttons: Array[Control] = _controller_buttons(scope)
 	if buttons.is_empty(): return
@@ -2892,8 +2985,10 @@ func _controller_confirm_ui() -> void:
 		focused.pressed.emit()
 
 func _controller_action(action: String) -> void:
+	if dock.tray_active() and get_viewport().gui_is_dragging() and action != "pause": return
 	if tower_aim._stick_active:
-		if action == "confirm":
+		# Aiming is a preview. Resolve it before any purchase can be made.
+		if action == "confirm" or (dock.tray_active() and action == "advance"):
 			tower_aim.commit()
 			return
 		tower_aim.cancel()
@@ -2931,7 +3026,7 @@ func _controller_action(action: String) -> void:
 	if camera_mode and action in ["confirm","previous","next","advance"]: return
 	var canceled_gesture: bool = _cursor_gesture_canceled
 	_cursor_gesture_canceled = false
-	if not canceled_gesture and controller.modifier_held() and _can_switch_rush():
+	if not canceled_gesture and controller.modifier_held() and not dock.is_open() and _can_switch_rush():
 		if action == "cancel":
 			_change_shape()
 			return
@@ -2940,6 +3035,9 @@ func _controller_action(action: String) -> void:
 			return
 	if action == "cancel" and canceled_gesture:
 		_refresh()
+		return
+	if action == "confirm" and controller.modifier_held() and not menu_open and not dock.is_open() and not manual_pause and run.phase == "battle" and armed_item.is_empty():
+		_toggle_reserve_mode()
 		return
 	if action == "pause":
 		controller.reset_navigation()
@@ -2957,6 +3055,7 @@ func _controller_action(action: String) -> void:
 		elif _can_move_bloom(): _move_bloom()
 		else:
 			reserve_mode = false
+			_reserve_warning = -1
 			armed_item = ""
 			dock.clear_armed()
 			selected_number = 0
@@ -2968,6 +3067,13 @@ func _controller_action(action: String) -> void:
 		return
 	if menu_open:
 		if action == "confirm": _controller_confirm_ui()
+		return
+	if dock.tray_active():
+		match action:
+			"confirm": dock.tray.confirm()
+			"advance": dock.tray.buy_level()
+			"gear": dock.tray.undo()
+			"previous","next": _cycle_tower(-1 if action=="previous" else 1)
 		return
 	if action == "gear":
 		_toggle_dock("bag")
@@ -2998,6 +3104,9 @@ func _controller_action(action: String) -> void:
 			world.set_selected(selected_cell,selected_number)
 			_refresh()
 		"confirm":
+			if run.phase == "battle" and not reserve_mode and run.towers.is_empty() and armed_item.is_empty():
+				_toggle_reserve_mode()
+				return
 			if _tower_navigation_active() and not run.towers.has(selected_cell):
 				_move_tower_selection(Vector2i.RIGHT)
 				# A can open the workshop on the first press. A loose module in
@@ -3007,7 +3116,7 @@ func _controller_action(action: String) -> void:
 			elif run.board[selected_cell] == 0 and _number_placement_allowed(): _open_controller_numbers(selected_cell)
 			elif run.towers.has(selected_cell) and armed_item.is_empty() and run._gear_phase():
 				selected_number = int(run.towers[selected_cell].number)
-				dock.open_controller_workshop(selected_cell)
+				_open_tower(selected_cell)
 				_refresh()
 			else: _select(selected_cell,true)
 		"advance": _advance()

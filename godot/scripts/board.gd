@@ -12,8 +12,10 @@ const BloomArt = preload("res://scripts/bloom_art.gd")
 const CameraOrbit = preload("res://scripts/camera_orbit.gd")
 const WildBossArt = preload("res://scripts/wild_boss_art.gd")
 const EnemyHealth = preload("res://scripts/enemy_health.gd")
+const TrayFocus = preload("res://scripts/tray_focus.gd")
 const EnemyHealthShader = preload("res://assets/enemy_health.gdshader")
 
+var _tray := TrayFocus.new()
 var run: RefCounted
 var selected_cell: int = -1
 var selected_number: int = 0
@@ -42,6 +44,7 @@ var _route_markers: Array[MeshInstance3D] = []
 var _fx_root: Node3D
 var _selection: Node3D
 var _range_root: Node3D
+var _tray_base: Node3D
 var _decor: Array[Node3D] = []
 var _particles: Array[Dictionary] = []
 var _beams: Array[Dictionary] = []
@@ -79,10 +82,14 @@ var _garden = preload("res://scripts/garden_spatial.gd").new()
 var _board_rect: Rect2 = Rect2()
 var _camera_orbit = CameraOrbit.new()
 
+func _init() -> void:
+	add_child(_tray)
+
 func setup(model: RefCounted) -> void:
 	_heavy_clock = -1.0
 	_flower_clock = -2.0
 	run = model
+	_tray.configure(false,0.0)
 	_bloom = BloomArt.new()
 	_camera_orbit.clear()
 	_rng.seed = 44219
@@ -237,6 +244,12 @@ func _build_world() -> void:
 	_drop_preview.visible = false
 	_range_root = Node3D.new()
 	_world.add_child(_range_root)
+	_tray_base = Node3D.new()
+	_world.add_child(_tray_base)
+	_tray_base.hide()
+	for layer: Array in TrayFocus.PLINTH:
+		var part := _box(_tray_base,Vector3.UP*float(layer[0]),Vector3(layer[2],layer[1],layer[2]),layer[3],true)
+		part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Sparse voxel plants and edge terminals leave every playable cell readable.
 	for i: int in range(16):
 		var corner: int = i % 4
@@ -297,6 +310,11 @@ func tick(dt: float) -> void:
 	if _shake > 0.001 and not reduced_motion:
 		camera.h_offset += sin(_clock * 74.0) * _shake * 0.06
 		camera.v_offset += cos(_clock * 91.0) * _shake * 0.06
+	_tray.advance(dt)
+	_tray_base.visible = _tray.visible
+	if _tray.visible:
+		_tray_base.position = _cell_pos(_tray.cell)
+		_tray_base.scale.y = _tray.lift / TrayFocus.LIFT
 	_sync_board(false)
 	_sync_bloom(dt)
 	_sync_towers(dt)
@@ -306,7 +324,7 @@ func tick(dt: float) -> void:
 	_sync_enemies(dt)
 	_update_fx(dt)
 	_animate_route()
-	_selection.visible = selected_cell >= 0 and selected_cell < 81
+	_selection.visible = not _tray.visible and selected_cell >= 0 and selected_cell < 81
 	if _selection.visible:
 		_selection.position = _cell_pos(selected_cell)
 		_selection.scale.y = 1.0 + (0.0 if reduced_motion else sin(_clock * 3.4) * 0.14)
@@ -323,12 +341,28 @@ func tick(dt: float) -> void:
 	for i: int in range(_decor.size()):
 		var d: Node3D = _decor[i]
 		d.rotation.z = 0.0 if reduced_motion else sin(_clock * 0.8 + float(i)) * 0.025
-	_range_root.visible = _morph > 0.65 and selected_cell >= 0 and phase != "solve"
+	_range_root.visible = not _tray.visible and _morph > 0.65 and selected_cell >= 0 and phase != "solve"
 	_update_seed_plantings(dt)
+
+func set_tray_focus(active: bool, preview_range: float = 0.0) -> void:
+	var was_visible := _tray.visible
+	_tray.configure(active,preview_range)
+	if was_visible != _tray.visible and camera != null:
+		_update_palette(BoardTransition.eased(_morph))
+		_refresh_range()
+
+func project_point(point: Vector3) -> Vector2:
+	return camera.unproject_position(point)
+
+func tower_screen_position(cell: int) -> Vector2:
+	if not _tower_nodes.has(cell): return cell_screen_position(cell)
+	var head: Node3D = _tower_nodes[cell].head
+	return project_point(head.global_position)
 
 func set_selected(cell: int, number: int = 0) -> void:
 	selected_cell = cell
 	selected_number = clampi(number, 0, 9)
+	_tray.advance(0.0)
 	if camera == null:
 		return
 	_update_palette(BoardTransition.eased(_morph))
@@ -432,6 +466,10 @@ func _fit_board_rect(blend: float) -> void:
 	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
 		return
 	var area: Rect2 = _board_rect.grow(-8.0)
+	# In the tray the side rails disappear. Use the breathing room for
+	# larger tap targets without scaling the HUD or changing the hit region.
+	if _tray.visible and viewport_size.x > viewport_size.y:
+		area = area.grow_individual(0,area.size.y*.064,0,area.size.y*.055)
 	if not area.has_area():
 		return
 	var low: Vector2 = Vector2(INF, INF)
@@ -464,6 +502,9 @@ func cell_at_screen(screen_pos: Vector2) -> int:
 		return -1
 	# Pick visible tower tops before the plane, so selecting a tall tower feels direct.
 	if _morph > 0.65:
+		if _tray.visible:
+			var picked := _tray.pick(screen_pos)
+			if picked >= 0: return picked
 		var best: int = -1
 		var best_distance: float = 26.0
 		for key: Variant in _tower_nodes:
@@ -557,14 +598,14 @@ func _update_palette(blend: float) -> void:
 			dark = dark.lightened(0.025)
 		if _bloom.highlights(i):
 			dark = Color("337353") if _bloom.active else BloomArt.SOIL
-		if selected_cell >= 0 and (row == selected_cell / 9 or col == selected_cell % 9):
+		if not _tray.visible and selected_cell >= 0 and (row == selected_cell / 9 or col == selected_cell % 9):
 			flat = flat.lerp(Color("729e8c"), 0.25)
 			dark = dark.lightened(0.045)
 		# Matching digits share a blue fill and border, including clues and towers.
 		# The active square remains gold so scanning does not hide the cursor.
 		var matching: bool = selected_number > 0 and i < values.size() and int(values[i]) == selected_number
 		if _family_focus > 0: matching = towers.has(i) and int(towers[i].number) == _family_focus
-		if battling and not towers.has(i): matching = false
+		if _tray.visible or (battling and not towers.has(i)): matching = false
 		_match_frames[i].visible = matching
 		if matching:
 			flat = Color("8fb6bf")
@@ -582,7 +623,7 @@ func _update_palette(blend: float) -> void:
 		_labels[i].modulate = number_color
 		# The puzzle clues have no combat action. Keep only the small tower IDs,
 		# which still identify the families affected by an inspected upgrade.
-		_labels[i].visible = not battling or towers.has(i)
+		_labels[i].visible = i != _tray.cell and (not battling or towers.has(i))
 		_labels[i].pixel_size = lerpf(0.0106, 0.0067 if towers.has(i) else 0.0081, blend)
 		_labels[i].position = _cell_pos(i) + Vector3(0, 0.014, lerpf(0.035, 0.35 if towers.has(i) else 0.02, blend))
 		# Battle tower numbers face the player and render above the voxel stack.
@@ -654,6 +695,8 @@ func _sync_towers(dt: float) -> void:
 		seed_node.scale = Vector3.ONE * maxf(0.001,1.0-show_amount)
 		body.visible = show_amount > 0.01
 		node.position = _cell_pos(int(key))
+		if key == _tray.cell: node.position.y += _tray.lift
+		if _tray.visible: body.scale *= _tray.tower_scale(int(key))
 		var origin2: Vector2 = Vector2(float(int(key) % 9), float(int(key) / 9))
 		var aim: Vector2 = (tower.get("aim", origin2 + Vector2(0, -1)) as Vector2) - origin2
 		if aim.length_squared() > 0.001:
@@ -950,7 +993,7 @@ func _gate(pos: Vector3, color: Color, core: bool) -> void:
 func _refresh_range() -> void:
 	for child: Node in _range_root.get_children():
 		child.queue_free()
-	if run == null or selected_cell < 0:
+	if run == null or selected_cell < 0 or _tray.visible:
 		return
 	var towers: Dictionary = run.get("towers")
 	if not towers.has(selected_cell):

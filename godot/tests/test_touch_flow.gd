@@ -320,13 +320,20 @@ func exercise() -> void:
 	await tap(scene.hud_nodes.reserve_mode.get_global_rect().get_center())
 	check(scene.reserve_mode and scene.number_buttons[0].is_visible_in_tree(), "Touch explicitly opens emergency reserve numbers during battle")
 	cell = blank_cell()
-	wrong = int(scene.run.solution[cell]) % 9 + 1
+	for n in range(1,10):
+		if not scene.run.candidates(cell).has(n):
+			wrong = n
+			break
+	check(not scene.run.candidates(cell).has(wrong), "Reserve drag uses a visibly conflicting number")
 	scene.run.inventory[wrong] = 2
 	var reserves: int = scene.run.inventory[wrong]
 	var corruption: int = scene.run.corruption
 	await drag_number(wrong, scene.world.cell_screen_position(cell))
+	check(scene.run.board[cell] == 0 and scene.run.inventory[wrong] == reserves and scene.run.corruption == corruption, "First conflicting drag warns without consuming a seed")
+	await drag_number(wrong, scene.world.cell_screen_position(cell))
 	check(scene.run.towers.has(cell) and scene.run.board[cell] == wrong, "Touch drag accepts an illegal emergency seed during defense")
 	check(scene.run.inventory[wrong] == reserves - 1 and scene.run.corruption == corruption + 1, "Emergency drag consumes one reserve and adds corruption once")
+	check(scene.dock.tray_active() and scene.dock.selected_cell == cell, "The new tower is ready for attachments after a confirmed drag")
 
 	# Complete-family buttons are a per-board progress cue, not disabled input.
 	# Start a fresh puzzle so this fixture counts both printed clues and answers.
@@ -388,7 +395,12 @@ func exercise() -> void:
 	await tap(scene.hud_nodes.reserve_mode.get_global_rect().get_center())
 	check(scene.reserve_mode and nine.is_visible_in_tree(), "Touch opens reserves before dragging a completed family in battle")
 	await drag_number(9,scene.world.cell_screen_position(cell))
+	check(scene.run.board[cell] == 0 and scene.run.inventory[9] == reserves, "A completed family also requires confirmation before adding corruption")
+	await drag_number(9,scene.world.cell_screen_position(cell))
 	check(scene._number_complete(9) and scene.run.board[cell] == 9 and scene.run.inventory[9] == reserves-1,"Completed families can still spend a reserve on an emergency battle tower")
+	check(scene.dock.tray_active() and not scene._board_hud.visible, "Quick Tray replaces the board controls even with the battle clock suspended")
+	await tap(scene.dock.tray.back.get_global_rect().get_center())
+	check(not scene.dock.is_open() and scene._board_hud.visible, "Tapping Back restores the board controls")
 
 	# Going to the next campaign puzzle recalculates counts rather than keeping
 	# a cached completed-family flag from the previous grid.

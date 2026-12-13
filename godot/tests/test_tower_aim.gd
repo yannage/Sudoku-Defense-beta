@@ -361,7 +361,7 @@ func pointer_navigation() -> void:
 	check(scene.selected_cell == selected,"Stationary pointer never chains tower selections")
 	var direct: Vector2 = scene.world.cell_screen_position(selected)
 	await click(direct)
-	check(scene.dock.is_open() and scene.dock.current_panel == "tower","Direct tower click retains workshop access")
+	check(scene.dock.is_open() and scene.dock.current_panel == "tower" and scene.dock.tray_active(),"Direct tower click opens Quick Tray")
 
 func rotated_scene() -> void:
 	label = "rotated camera"

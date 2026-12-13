@@ -276,6 +276,8 @@ def main() -> None:
             ("test_campaign_menus.gd", "CAMPAIGN_MENUS_PASS"),
             ("test_gear_plan.gd", "GEAR_PLAN_PASS"),
             ("test_tower_workshop.gd", "TOWER_WORKSHOP_PASS"),
+            ("test_quick_tray.gd", "QUICK_TRAY_PASS"),
+            ("test_tray_history.gd", "TRAY_HISTORY_PASS"),
             ("test_workshop_flow.gd", "WORKSHOP_FLOW_PASS"),
             ("test_camp_navigation.gd", "CAMP_NAVIGATION_PASS"),
             ("test_module_cards.gd", "MODULE_CARDS_PASS"),

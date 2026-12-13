@@ -126,6 +126,7 @@ func _target_hint(cell: int) -> String:
 	if host.run.givens[cell]: return "FIXED CLUE"
 	if host.run.towers.has(cell): return "TOWER ALREADY HERE"
 	if host.run.phase == "battle" and host.run.inventory[number] <= 0: return "BUY A RESERVE FIRST"
+	if host.run.phase == "battle" and not host.run.candidates(cell).has(number): return "CONFLICT · +1 CORRUPTION"
 	if host.run.phase == "solve" and not host.run.candidates(cell).has(number): return "NUMBER CONFLICT"
 	return "RELEASE TO PLANT"
 

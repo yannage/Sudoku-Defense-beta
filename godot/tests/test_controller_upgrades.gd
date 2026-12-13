@@ -1,5 +1,5 @@
 extends SceneTree
-## Controller socket -> module -> same tower, using native joypad events.
+## Quick Tray -> Details -> socket -> module -> same tower, using native joypad events.
 ## Fixtures seed models only; interactions never emit action callbacks.
 ## --render-check requires real GPU pixels; --capture-dir changes PNG output.
 ## Render on an isolated display, or a QA copy starting minimized/no_focus.
@@ -129,9 +129,11 @@ func fixture(cells: Array[int], items := 6) -> void:
 
 func enter_socket(slot: int) -> bool:
 	await press(JOY_BUTTON_A)
+	check(scene.dock.tray_active(),"A opens Quick Tray directly")
+	await press(JOY_BUTTON_DPAD_DOWN)
 	var open: bool = scene.dock.is_open() and scene.dock.controller_context_active()
-	check(open,"A on a board tower opens its controller workshop")
-	check(focused_id() == "slot:"+str(slot),"Workshop starts at the first empty socket")
+	check(open and not scene.dock.tray_active(),"Down opens the detailed workshop")
+	check(focused_id() == "slot:"+str(slot),"Details focuses the expected empty socket or last occupied slot")
 	if open: focused_visible("socket")
 	return open
 
@@ -284,7 +286,9 @@ func held_actions_and_context_wrap() -> void:
 	# Keep the native button down longer than navigation's initial-repeat delay.
 	# A held confirm must not pass through each replacement UI to the board.
 	await press(JOY_BUTTON_A,50)
-	check(scene.dock.controller_context_active() and scene.dock.controller_picker_slot == -1 and focused_id() == "slot:0","Held A opens only the workshop, without entering the newly focused socket")
+	check(scene.dock.tray_active() and scene.run.towers[40].attachments.is_empty(),"Held A opens Quick Tray without fitting a module")
+	await press(JOY_BUTTON_DPAD_DOWN)
+	check(scene.dock.controller_context_active() and scene.dock.controller_picker_slot == -1 and focused_id() == "slot:0","Down opens Details without entering the newly focused socket")
 	await press(JOY_BUTTON_A,50)
 	check(scene.dock.controller_picker_slot == 0 and focused_id().begins_with("item:"),"Second held A opens only the chooser")
 	check(scene.run.towers[40].attachments.is_empty() and all_module_ids() == before,"Holding or releasing A while opening the chooser cannot equip")
@@ -337,8 +341,8 @@ func empty_and_full() -> void:
 	await press(JOY_BUTTON_RIGHT_SHOULDER)
 	await press(JOY_BUTTON_LEFT_SHOULDER)
 	check(scene.selected_cell == 40,"Board bumpers cycle full planted towers and return to the starting tower")
-	await press(JOY_BUTTON_A)
-	check(scene.dock.is_open() and focused_id() == "slot:4","Full towers start on the last socket for safe inspection")
+	await enter_socket(4)
+	check(scene.dock.is_open() and focused_id() == "slot:4","Full towers start on the last socket for safe inspection in Details")
 	await capture("full-tower")
 	for index in range(3): await press(JOY_BUTTON_A)
 	check(all_module_ids() == before and scene.run.towers[40].attachments.size() == 5 and scene.run.credits == credits,"Repeated A on a full tower never removes, equips or purchases")

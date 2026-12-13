@@ -13,7 +13,9 @@ const BloomArt = preload("res://scripts/bloom_art.gd")
 const CameraOrbit = preload("res://scripts/camera_orbit.gd")
 const WildBossArt = preload("res://scripts/wild_boss_art.gd")
 const EnemyHealth = preload("res://scripts/enemy_health.gd")
+const TrayFocus = preload("res://scripts/tray_focus.gd")
 
+var _tray := TrayFocus.new()
 var run: RefCounted
 var selected_cell: int = -1
 var selected_number: int = 0
@@ -53,10 +55,14 @@ var _bloom = BloomArt.new()
 var _camera_orbit = CameraOrbit.new()
 var _garden
 
+func _init() -> void:
+	add_child(_tray)
+
 func setup(model: RefCounted) -> void:
 	_heavy_clock = -1.0
 	_flower_clock = -2.0
 	run = model
+	_tray.configure(false,0.0)
 	if _garden == null:
 		_garden = preload("res://scripts/garden_canvas.gd").new()
 		add_child(_garden)
@@ -86,6 +92,7 @@ func tick(dt: float) -> void:
 	var target: float = 0.0 if str(run.phase) == "solve" else 1.0
 	_morph = BoardTransition.advance(_morph, target, dt, reduced_motion)
 	_update_projection()
+	_tray.advance(dt)
 	_tick_seed_plantings(dt)
 	for cell: Variant in _equip_landings.keys():
 		_equip_landings[cell] = float(_equip_landings[cell]) + dt
@@ -114,9 +121,15 @@ func tick(dt: float) -> void:
 			_enemy_angles.erase(id)
 	queue_redraw()
 
+func set_tray_focus(active: bool, preview_range: float = 0.0) -> void:
+	var was_visible := _tray.visible
+	_tray.configure(active,preview_range)
+	if was_visible != _tray.visible: queue_redraw()
+
 func set_selected(cell: int, number: int = 0) -> void:
 	selected_cell = cell
 	selected_number = clampi(number, 0, 9)
+	_tray.advance(0.0)
 	queue_redraw()
 
 func set_drop_preview(cell: int, number: int, allowed: bool) -> void:
@@ -226,12 +239,18 @@ func cell_screen_position(cell: int) -> Vector2:
 func tower_screen_position(cell: int) -> Vector2:
 	if run == null or not run.towers.has(cell): return cell_screen_position(cell)
 	var tower: Dictionary = run.towers[cell]
-	return project_point(_cell_pos(cell)+Vector3(0,_tower_height(tower),0))
+	var lift := _tray.lift if cell == _tray.cell else 0.0
+	var height := _tower_height(tower)
+	if _tray.visible: height *= _tray.tower_scale(cell)
+	return project_point(_cell_pos(cell)+Vector3(0,height+lift,0))
 
 func cell_at_screen(screen_pos: Vector2) -> int:
 	if run == null or (_board_rect.has_area() and not _board_rect.has_point(screen_pos)): return -1
 	# The visible turret is a target, not just the square hidden underneath it.
 	if _blend > 0.65:
+		if _tray.visible:
+			var picked := _tray.pick(screen_pos)
+			if picked >= 0: return picked
 		var best: int = -1
 		var distance: float = maxf(12.0,_scale*0.34)
 		for key: Variant in run.towers:
@@ -307,12 +326,12 @@ func _draw_tiles() -> void:
 		if run.givens[cell]: tactical = tactical.lightened(0.025)
 		if _bloom.highlights(cell):
 			tactical = Color("337353") if _bloom.active else BloomArt.SOIL
-		if selected_cell >= 0 and (cell%9 == selected_cell%9 or cell/9 == selected_cell/9):
+		if not _tray.visible and selected_cell >= 0 and (cell%9 == selected_cell%9 or cell/9 == selected_cell/9):
 			paper = paper.lerp(Color("729e8c"),0.25)
 			tactical = tactical.lightened(0.025)
 		var matching: bool = selected_number > 0 and int(run.board[cell]) == selected_number
 		if _family_focus > 0: matching = run.towers.has(cell) and int(run.towers[cell].number) == _family_focus
-		if str(run.phase) == "battle" and not run.towers.has(cell): matching = false
+		if _tray.visible or (str(run.phase) == "battle" and not run.towers.has(cell)): matching = false
 		if matching:
 			paper = Color("8fb6bf")
 			tactical = Color("244451")
@@ -352,7 +371,7 @@ func _draw_digits() -> void:
 		var planted: bool = run.towers.has(cell)
 		# Combat keeps tower-family badges, but drops the unrelated puzzle clues.
 		if str(run.phase) == "battle" and not planted: continue
-		if planted and _blend > 0.60: continue
+		if planted and (_blend > 0.60 or cell == _tray.cell): continue
 		var color: Color = Color("17343f").lerp(Color("c2d8d1"),_blend)
 		if planted:
 			color = FAMILY_COLORS[number-1].darkened(0.72).lerp(FAMILY_COLORS[number-1],_blend)
@@ -390,7 +409,8 @@ func _draw_tower_badges() -> void:
 	for key: Variant in run.towers:
 		var cell: int = int(key)
 		var number: int = int(run.towers[cell].number)
-		var focused: bool = number == (_family_focus if _family_focus > 0 else selected_number)
+		if cell == _tray.cell: continue
+		var focused: bool = not _tray.visible and number == (_family_focus if _family_focus > 0 else selected_number)
 		# Keep the compact ID beside the body so it cannot cover the next row's
 		# colored turret roof in the flatter portrait camera.
 		var center: Vector2 = project_point(_cell_pos(cell)+Vector3(0.22,0.13,0.28))
@@ -410,6 +430,7 @@ func _draw_tower_badges() -> void:
 		draw_string(_font,baseline,text,HORIZONTAL_ALIGNMENT_LEFT,-1,size,color)
 
 func _draw_selection() -> void:
+	if _tray.visible: return
 	if selected_cell < 0 or selected_cell >= 81: return
 	var pos: Vector3 = _cell_pos(selected_cell)
 	var tint: Color = Color("187568").lerp(Color("8dffce"),_blend)
@@ -510,6 +531,11 @@ func _tower_height(tower: Dictionary) -> float:
 
 func _draw_tower(cell: int, tower: Dictionary) -> void:
 	var pos: Vector3 = _cell_pos(cell)
+	if cell == _tray.cell:
+		var height_factor := _tray.lift / TrayFocus.LIFT
+		for layer: Array in TrayFocus.PLINTH:
+			_cube(pos+Vector3.UP*float(layer[0])*height_factor,Vector3(layer[2],layer[1]*height_factor,layer[2]),layer[3])
+		pos.y += _tray.lift
 	var family: Color = FAMILY_COLORS[clampi(int(tower.number)-1,0,8)]
 	var growth: float = smoothstep(0.12,0.85,_morph)*maxf(0.10,float(tower.get("growth",1.0)))
 	if bool(tower.illegal): family = family.lerp(Color("ff747e"),0.45)
@@ -518,6 +544,10 @@ func _draw_tower(cell: int, tower: Dictionary) -> void:
 		_draw_foundation(pos,family,age,1.0-growth)
 	if growth < 0.015: return
 	var width: float = lerpf(0.45,1.0,growth)
+	if _tray.visible:
+		var factor := _tray.tower_scale(cell)
+		width *= factor
+		growth *= factor
 	var scale3: Vector3 = Vector3(width,growth,width)
 	var shade: PackedVector2Array = _quad(pos+Vector3(0.05,0,0.07),0.35*width,0.022)
 	draw_colored_polygon(shade,Color(0.01,0.025,0.03,0.48*_blend))

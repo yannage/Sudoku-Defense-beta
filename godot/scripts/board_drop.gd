@@ -131,6 +131,7 @@ func _gui_input(event: InputEvent) -> void:
 func _can_drop_data(at_position: Vector2, data: Variant) -> bool:
 	if host.camera_mode: return false
 	if not data is Dictionary or data.get("type","") != "attachment": return false
+	if data.get("tray",false) and not host.dock.tray.ready_for_edit(): return false
 	var cell: int = host.world.cell_at_screen(_screen_point(at_position))
 	return host._can_attach_module(cell,str(data.get("item_id", "")))
 
@@ -138,6 +139,10 @@ func _drop_data(at_position: Vector2, data: Variant) -> void:
 	if not _can_drop_data(at_position,data): return
 	var cell: int = host.world.cell_at_screen(_screen_point(at_position))
 	host.armed_item = ""
+	if host.dock.tray_active():
+		host._select(cell,false,false)
+		host.dock.tray.fit_id(str(data.item_id))
+		return
 	host.dock.clear_armed()
 	host._select(cell,false)
 	host._action(host.run.equip_item(cell,str(data.item_id)))
