@@ -3,6 +3,7 @@ extends SceneTree
 ## controller inputs to keyboard/mouse events or call gameplay action callbacks.
 ## Run both normally and with --canvas-graphics to cover the browser view too.
 
+const Loot = preload("res://scripts/loot.gd")
 const DEVICE: int = 42
 var checks: int = 0
 var failures: int = 0
@@ -114,6 +115,7 @@ func exercise() -> void:
 	root.size = Vector2i(1280, 800)
 	scene = load("res://scenes/main.tscn").instantiate()
 	scene.run_save.file_path = "user://flow-%d.json" % Time.get_ticks_usec()
+	scene.preferences.file_path = scene.run_save.file_path+".settings"
 	root.add_child(scene)
 	await frames(5)
 	scene.muted = true
@@ -303,30 +305,69 @@ func exercise() -> void:
 	# Enter a completed-wave fixture; interact with loot and the next-round UI
 	# exclusively through native joypad events rather than simulating 50 battles.
 	scene.run.phase = "loot"
-	scene.run.fragments = 100
-	var chest: Dictionary = scene.run._add_chest("common")
+	scene.run.fragments = 10
+	scene.run.chests.clear()
+	var chest: Dictionary = scene.run._add_chest("rare")
+	var sealed: Dictionary = scene.run._add_chest("epic")
+	for i in 4:
+		scene.run.items.append(Loot.make_item(scene.run.rng,"common",1,scene.run._id(),"rapid"))
 	await frames(5)
-	check(scene.menu_open and root.gui_get_focus_owner() == button_by_text(scene.overlay,"Play round 2"),"Completed wave focuses the next board")
-	await activate_text(scene.overlay,"Chests")
-	check(scene.dock.is_open() and scene.dock.current_panel == "loot", "Optional controller-accessible loot")
-	var chests_before: int = scene.run.chests.size()
-	var fragments_before: int = scene.run.fragments
-	var chest_button: Button = button_by_id(scene.dock, "chest:" + str(chest.id))
-	check(is_instance_valid(chest_button) and not chest_button.disabled, "Controller can focus the tappable chest")
-	if is_instance_valid(chest_button):
-		chest_button.grab_focus()
+	check(scene.menu_open and is_instance_valid(scene.reward_hub) and scene.reward_hub.page == 0 and not scene.dock.is_open(),"Completed wave goes straight to Rewards")
+	check(scene.reward_hub.focus_idx == -1 and scene.reward_hub.selected == [chest.id],"Default A plays on and the affordable batch skips the expensive chest")
+	await press(JOY_BUTTON_DPAD_UP)
+	await press(JOY_BUTTON_A)
+	check(scene.reward_hub.selected.is_empty() and scene.run.fragments == 10,"A on a chest changes the batch without spending")
+	await press(JOY_BUTTON_A)
+	await press(JOY_BUTTON_DPAD_DOWN)
+	check(scene.reward_hub.selected == [chest.id] and scene.reward_hub.focus_idx == -1,"Down returns to Play without losing the batch")
+	var loose: int = scene.run.items.size()
+	var credits: int = scene.run.credits
+	await press(JOY_BUTTON_X)
+	check(scene.run.chests.size() == 1 and scene.run.chests.front().id == sealed.id and scene.run.fragments == 10-int(chest.cost),"X opens the affordable batch, leaving sealed chests for later")
+	check(scene.reward_hub.rewards.size() == 2 and scene.run.items.size() == loose+2 and scene.run.credits == credits,"Both rare rewards arrive without a credit purchase")
+	await press(JOY_BUTTON_X)
+	check(scene.reward_hub.rewards.size() == 2 and scene.run.items.size() == loose+2 and scene.run.credits == credits and scene.run.chests.size() == 1,"A repeated X keeps the reveal intact without a second grant")
+	await press(JOY_BUTTON_Y)
+	check(scene.reward_hub.page == 1, "Y shows the module grid")
+	await press(JOY_BUTTON_X)
+	check(scene.reward_hub.modules.boosts and scene.run.items.size() == loose+2,"X inspects single-use boosts without consuming one")
+	await press(JOY_BUTTON_X)
+	check(not scene.reward_hub.modules.boosts, "X returns to tower modules")
+	await press(JOY_BUTTON_A)
+	var pin: String = scene.run.pinned_kind
+	check(not pin.is_empty() and scene.run.items.size() == loose+2,"A pins an effect without installing it on a disappearing tower")
+	var preview: Dictionary = scene.run.lucky_swap_preview()
+	check(preview.ok and preview.offers.size() == 2,"A spare provides two alternatives")
+	await press(JOY_BUTTON_RIGHT_SHOULDER)
+	check(scene.reward_hub.page == 2 and scene.run.credits == credits,"RB previews Lucky Swap without spending")
+	await press(JOY_BUTTON_B)
+	check(scene.reward_hub.page == 0 and scene.run.credits == credits and scene.run.lucky_swap_preview() == preview,"B keeps the spare and does not reroll the offers")
+	await press(JOY_BUTTON_START)
+	await activate_text(scene.overlay,"Camp")
+	check(scene.dock.is_open() and scene.dock.current_panel == "camp","Start offers the usual run upgrades")
+	var shortcut := button_by_id(scene.dock,"camp:swap")
+	check(is_instance_valid(shortcut) and not shortcut.disabled,"Camp offers a free Lucky Swap preview")
+	if is_instance_valid(shortcut):
+		shortcut.grab_focus()
 		await frames()
 		await press(JOY_BUTTON_A)
-	check(scene.run.chests.size() == chests_before - 1 and scene.run.fragments == fragments_before - int(chest.cost), "A opens a chest and spends its fragment cost once")
+	check(scene._rewards_active() and scene.reward_hub.page == 2 and not scene.dock.is_open() and scene.run.lucky_swap_preview() == preview,"The Camp shortcut returns to the same free preview")
+	await press(JOY_BUTTON_DPAD_RIGHT)
+	check(scene.reward_hub.page == 2 and scene.run.lucky_swap_preview() == preview,"Changing the selected offer remains free")
+	await press(JOY_BUTTON_A)
+	var receipt: Dictionary = scene.run.lucky_swap_preview()
+	check(receipt.used and receipt.received.kind == preview.offers[1].kind and scene.run.credits == credits-10,"A takes the highlighted offer for 10 credits")
+	check(scene.run.items.size() == loose+2 and scene.run.fragments == 0 and scene.run.chests.size() == 1,"Trading replaces one spare and leaves chests and fragments intact")
 	await press(JOY_BUTTON_B)
-	await press(JOY_BUTTON_Y)
-	check(scene.menu_open, "Y returns to the round summary")
+	await press(JOY_BUTTON_B)
+	check(scene.menu_open and root.gui_get_focus_owner() == button_by_text(scene.overlay,"Play round 2"),"Back from Rewards opens options focused on play")
 	await activate_text(scene.overlay,"Adjust difficulty")
 	await activate_text(scene.overlay, "Medium")
 	check(scene.puzzle_choice == "medium", "A changes next-round Sudoku difficulty")
 	await activate_text(scene.overlay, "Start next round")
 	check(scene.run.round_no == 2 and scene.run.phase == "solve" and not scene.menu_open, "Controller completes the loop into a new Sudoku round")
 	check(scene.run.puzzle_difficulty == "medium", "Chosen next-round difficulty is applied")
+	check(not pin.is_empty() and scene.run.pinned_kind == pin and scene.run.chests.size() == 1,"The pin and unopened chest carry over to the new puzzle")
 	scene.queue_free()
 	await frames()
 	print("CONTROLLER_FLOW_CHECKS: %d assertions, %d failures" % [checks, failures])

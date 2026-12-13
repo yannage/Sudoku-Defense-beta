@@ -11,7 +11,6 @@ const DIFFICULTIES: Dictionary = {
 	"medium":{"clues":36, "duration":120.0, "hp":1.0, "speed":1.0, "count":1.0, "reward":1.0},
 	"hard":{"clues":27, "duration":100.0, "hp":1.3, "speed":1.1, "count":1.18, "reward":1.25}
 }
-const CHEST_PRICES: Dictionary = {"common":30,"uncommon":50,"rare":90,"epic":160,"legendary":280}
 const TARGET_PRIORITIES: Array[String] = ["first", "strongest", "nearest"]
 const ENEMY_KINDS: Array[String] = ["grunt", "runner", "swarm", "tank", "boss"]
 # Fixed, authored Hard Siege encounters using the original enemy and reward counts.
@@ -101,6 +100,9 @@ var overgrowth := false
 var wild_medals := 0
 var wild_best := 0
 var gear_presets: Dictionary = {}
+var pinned_kind := ""
+var _swap_wave_id := 0
+var _swap_receipt: Dictionary = {}
 # All three formations use nine cells and share a single charge. Keep the
 # existing 0..8 save index for the selected box, row or column.
 enum BloomShape { BOX, ROW, COLUMN }
@@ -285,6 +287,7 @@ func new_run(run_seed: int, options: Dictionary = {}) -> void:
 	wild_medals = 0
 	wild_best = 0
 	gear_presets = {}
+	pinned_kind = ""
 	seed_value = run_seed
 	rng.seed = run_seed
 	mode = str(options.get("mode", "campaign"))
@@ -328,6 +331,8 @@ func _id() -> int:
 	return result
 
 func _new_board() -> void:
+	_swap_wave_id = 0
+	_swap_receipt = {}
 	overgrowth = false
 	bloom_shape = BloomShape.BOX
 	bloom_box = -1
@@ -642,8 +647,8 @@ func equip_item(cell: int, item_id: Variant) -> Dictionary:
 	towers[cell].attachments.append(item)
 	AchievementFacts.count(achievement_stats,"module_equips")
 	_achievement_modules(cell)
-	_emit("equip", {"cell":cell,"pos":cell_position(cell),"kind":item.kind,"color":Color(str(item.color)),"text":item.name})
-	return _ok("%s equipped." % item.name,{"item":item})
+	_emit("equip", {"cell":cell,"pos":cell_position(cell),"kind":item.kind,"color":Color(str(item.color)),"text":Loot.EFFECT_NAMES[item.kind]})
+	return _ok("%s equipped." % Loot.EFFECT_NAMES[item.kind],{"item":item})
 
 func equip_items(cell: int, item_ids: Array) -> Dictionary:
 	# Validate the whole selection before transferring ownership. A stale card,
@@ -668,7 +673,7 @@ func equip_items(cell: int, item_ids: Array) -> Dictionary:
 		items.remove_at(_item_index(item.id))
 		towers[cell].attachments.append(item)
 		AchievementFacts.count(achievement_stats,"module_equips")
-		_emit("equip", {"cell":cell,"pos":cell_position(cell),"kind":item.kind,"color":Color(str(item.color)),"text":item.name})
+		_emit("equip", {"cell":cell,"pos":cell_position(cell),"kind":item.kind,"color":Color(str(item.color)),"text":Loot.EFFECT_NAMES[item.kind]})
 	_achievement_modules(cell)
 	return _ok("%d module%s equipped to this tower." % [selected.size(),"s" if selected.size() != 1 else ""],{"items":selected,"cell":cell})
 
@@ -737,16 +742,13 @@ func use_item(item_id: Variant) -> Dictionary:
 				effect.remaining = duration
 				effect.duration = duration
 				refreshed = true
-		if not refreshed: active_effects.append({"id":_id(),"kind":kind,"name":item.name,"remaining":duration,"duration":duration})
+		if not refreshed: active_effects.append({"id":_id(),"kind":kind,"name":Loot.EFFECT_NAMES[item.kind],"remaining":duration,"duration":duration})
 	items.remove_at(index)
-	_emit("item_used", {"kind":kind,"text":item.name,"color":Color(str(item.color))})
+	_emit("item_used", {"kind":kind,"text":Loot.EFFECT_NAMES[item.kind],"color":Color(str(item.color))})
 	AchievementFacts.count(achievement_stats,"consumables_used")
 	AchievementFacts.see(achievement_stats,"consumable_kinds",kind)
 	if phase == "battle" and kind in ["overclock","overcharge","freeze"]: AchievementFacts.earn(achievement_stats,"SD_FIRST_BOOST")
-	return _ok("Core repaired." if kind == "repair" else "%s active." % item.name,{"item":item})
-
-func chest_price(rarity: String = "common") -> int:
-	return int(CHEST_PRICES.get(rarity,0))
+	return _ok("Core repaired." if kind == "repair" else "%s active." % Loot.EFFECT_NAMES[item.kind],{"item":item})
 
 func _luck() -> float:
 	return minf(0.65, 0.01 * int(passives.salvage) + (0.10 if puzzle_difficulty == "hard" else (0.03 if puzzle_difficulty == "medium" else 0.0)) + 0.003 * (round_no - 1))
@@ -774,7 +776,7 @@ func open_chest(chest_id: Variant) -> Dictionary:
 		var item: Dictionary = Loot.make_item(rng,str(chest.rarity),round_no,_id())
 		items.append(item)
 		rewards.append(item)
-	_emit("chest_open", {"rarity":chest.rarity,"color":Loot.rarity_color(chest.rarity),"text":rewards[0].name})
+	_emit("chest_open", {"rarity":chest.rarity,"color":Loot.rarity_color(chest.rarity),"text":Loot.EFFECT_NAMES[rewards[0].kind]})
 	AchievementFacts.count(achievement_stats,"chests_opened")
 	AchievementFacts.see(achievement_stats,"chest_rarities",str(chest.rarity))
 	AchievementFacts.earn(achievement_stats,"SD_FIRST_CHEST")
@@ -801,24 +803,56 @@ func open_all_chests() -> Dictionary:
 	if chests.is_empty(): return _fail("No unopened chests.")
 	var plan: Dictionary = chest_open_plan()
 	if int(plan.count) == 0: return _fail("Collect more fragments to open your remaining chests.")
+	return open_selected_chests(plan.ids)
+
+func open_selected_chests(ids: Array) -> Dictionary:
+	# Check every quoted ID and the total before the first spend or RNG draw.
+	if phase not in ["solve","prep","loot","won"]: return _fail("Open chests before or after battle.")
+	if ids.is_empty(): return _fail("Select a chest to open.")
+	var requested := {}
+	for raw in ids:
+		if raw is String and raw.is_valid_int(): raw = int(raw)
+		if not _whole_id(raw) or requested.has(int(raw)): return _fail("Choose each chest once.")
+		requested[int(raw)] = true
+	var selected: Array[int] = []
+	var cost := 0
+	for chest in chests:
+		var id := int(chest.id)
+		if not requested.erase(id): continue
+		if not _whole_id(chest.cost): return _fail("Invalid chest cost.")
+		selected.append(id)
+		cost += int(chest.cost)
+	if not requested.is_empty(): return _fail("A selected chest has already been opened.")
+	if cost > fragments: return _fail("You need %d more fragments." % (cost - fragments))
 	var rewards: Array[Dictionary] = []
 	var rarity := "common"
-	for id in plan.ids:
+	for id in selected:
 		var result: Dictionary = open_chest(id)
 		rewards.append_array(result.rewards)
 		if Loot.rarity_index(str(result.rarity)) > Loot.rarity_index(rarity): rarity = str(result.rarity)
-	var message: String = "%d chest%s opened · %d item%s added to your inventory." % [int(plan.count),"s" if int(plan.count) != 1 else "",rewards.size(),"s" if rewards.size() != 1 else ""]
-	if not chests.is_empty(): message += " %d waiting for fragments." % chests.size()
-	return _ok(message,{"rewards":rewards,"opened_ids":plan.ids,"opened_count":int(plan.count),"spent_fragments":int(plan.cost),"remaining_count":chests.size(),"rarity":rarity})
+	var message := "%d chest%s opened · %d item%s added to your inventory." % [selected.size(),"s" if selected.size() != 1 else "",rewards.size(),"s" if rewards.size() != 1 else ""]
+	if not chests.is_empty(): message += " %d saved for later." % chests.size()
+	return _ok(message,{"rewards":rewards,"opened_ids":selected,"opened_count":selected.size(),"spent_fragments":cost,"remaining_count":chests.size(),"rarity":rarity})
 
-func buy_chest(rarity: String = "common") -> Dictionary:
-	if phase != "loot": return _fail("Buy chests between rounds.")
-	var cost: int = chest_price(rarity)
-	if cost <= 0: return _fail("Choose a chest rarity.")
-	if credits < cost: return _fail("This chest costs %d credits." % cost)
-	credits -= cost
-	var chest: Dictionary = _add_chest(rarity)
-	return _ok("Chest purchased. Spend fragments to open it.",{"chest":chest})
+# JSON IDs and prices may arrive as integral floats.
+static func _whole_id(value: Variant) -> bool:
+	return typeof(value) in [TYPE_INT,TYPE_FLOAT] and value >= 1 and value <= 2147483647 and value == int(value)
+
+func set_pinned_kind(kind: String) -> Dictionary:
+	if not _gear_phase(): return _fail("Pin modules during an active run.")
+	if kind.is_empty():
+		pinned_kind = ""
+		return _ok("Quick Tray pin removed.")
+	var matches := func(item: Dictionary) -> bool: return item.kind == kind and item.type == "attachment"
+	var owned := items.any(matches)
+	if not owned:
+		for tower: Dictionary in towers.values():
+			if tower.attachments.any(matches):
+				owned = true
+				break
+	if kind not in Loot.ATTACHMENTS or not owned: return _fail("Choose a module you own.")
+	pinned_kind = kind
+	return _ok("%s pinned to Quick Tray." % Loot.EFFECT_NAMES[kind])
 
 func passive_cost(kind: String) -> int:
 	var prices: Dictionary = {"power":60,"salvage":50,"vitality":55}
@@ -840,21 +874,79 @@ func buy_passive(kind: String) -> Dictionary:
 	_emit("upgrade", {"text":"%s %d" % [kind.to_upper(),int(passives[kind])],"color":Color("ffe188")})
 	return _ok("%s upgraded for this run." % kind.capitalize(),{"cost":cost})
 
-func spin_slots() -> Dictionary:
-	if phase != "loot": return _fail("Lucky Spin opens between rounds.")
-	if credits < Loot.SLOT_COST: return _fail("A spin costs 10 credits.")
-	var result: Dictionary = Loot.roll_slots(rng)
-	credits -= Loot.SLOT_COST
-	credits += int(result.credits)
-	var item: Variant = null
-	var chest: Variant = null
-	if bool(result.gear):
-		item = Loot.make_item(rng,"common",round_no,_id(),"",true)
-		items.append(item)
-	if not str(result.chest).is_empty(): chest = _add_chest(str(result.chest))
-	var reward: Dictionary = {"credits":result.credits,"item":item,"chest":chest,"chest_rarity":result.chest}
-	_emit("slots", {"reels":result.reels,"reward":reward,"text":result.label,"color":Color("ffe188")})
-	return _ok(str(result.label),{"outcome_id":result.id,"reels":result.reels,"credits":result.credits,"cost":10,"net_credits":int(result.credits)-10,"reward":reward})
+func _swap_spare() -> Dictionary:
+	# Count every owned copy, but trade only a loose one. IDs reserved by
+	# either saved kit or the previous-board plan remain available to those kits.
+	var reserved := {}
+	for preset in gear_presets.values():
+		if not preset is Array: continue
+		for group in preset:
+			if not group is Dictionary or not group.get("ids") is Array: continue
+			for id in group.ids:
+				if _whole_id(id): reserved[int(id)] = true
+	var owned := {}
+	for tower: Dictionary in towers.values():
+		for item: Dictionary in tower.attachments:
+			owned[item.kind] = int(owned.get(item.kind,0)) + 1
+			reserved[int(item.id)] = true
+	for item in items:
+		if item.type == "attachment": owned[item.kind] = int(owned.get(item.kind,0)) + 1
+	# Prefer the most abundant effect, then the weakest roll and lowest ID.
+	var spare := {}
+	var most := 1
+	for item in items:
+		if item.type != "attachment" or reserved.has(int(item.id)): continue
+		var count: int = owned[item.kind]
+		if count < 2 or count < most: continue
+		if count == most and (item.power > spare.power or (item.power == spare.power and item.id > spare.id)): continue
+		spare = item
+		most = count
+	return spare.duplicate()
+
+func lucky_swap_preview() -> Dictionary:
+	var preview := {"ok":false,"message":"","used":not _swap_receipt.is_empty(),"cost":Loot.SWAP_COST,"source":{},"offers":[],"received":{}}
+	if phase != "loot":
+		preview.message = "Swap a spare module after a wave."
+		return preview
+	# The guaranteed victory chest gives even a same-board rematch a new
+	# identity. Neither checking the offers nor trading touches the run RNG.
+	var wave_seed := hash("%d/%d/%d" % [seed_value,round_no,_swap_wave_id])
+	if preview.used:
+		var spent := _swap_receipt
+		preview.source = Loot.fixed_item(spent.source_id,spent.source,spent.rarity,spent.power)
+		preview.offers = Loot.swap_offers(wave_seed,preview.source,spent.received_id)
+		preview.received = Loot.fixed_item(spent.received_id,spent.target,spent.rarity,spent.power)
+		preview.message = "Swap used. New offers after the next wave."
+		return preview
+	preview.source = _swap_spare()
+	if preview.source.is_empty():
+		preview.message = "Find a duplicate outside your towers and saved loadouts."
+		return preview
+	preview.offers = Loot.swap_offers(wave_seed,preview.source,_next_id)
+	preview.ok = true
+	return preview
+
+func lucky_swap(source_id: int, target_kind: String) -> Dictionary:
+	# Re-evaluate ownership, the offers and the price at confirmation. A stale
+	# screen, an invalid choice or a second tap must never consume anything.
+	var preview := lucky_swap_preview()
+	if not preview.ok: return _fail(preview.message)
+	var source: Dictionary = preview.source
+	if source_id != int(source.id): return _fail("Your spare changed. Review the offers again.")
+	if credits < Loot.SWAP_COST: return _fail("A swap costs %d credits." % Loot.SWAP_COST)
+	for offer: Dictionary in preview.offers:
+		if offer.kind != target_kind: continue
+		var index := _item_index(source_id)
+		if index < 0 or items[index] != source: return _fail("Your spare changed. Review the offers again.")
+		credits -= Loot.SWAP_COST
+		offer.id = _id()
+		items[index] = offer
+		_swap_receipt = {"source_id":source_id,"source":source.kind,"received_id":offer.id,
+			"target":target_kind,"rarity":offer.rarity,"power":offer.power}
+		var message := "%s swapped for %s." % [Loot.EFFECT_NAMES[source.kind],Loot.EFFECT_NAMES[target_kind]]
+		_emit("lucky_swap", {"kind":target_kind,"text":message,"color":Color(str(offer.color))})
+		return _ok(message,{"source":source,"item":offer.duplicate(),"cost":Loot.SWAP_COST})
+	return _fail("Choose one of the two offers.")
 
 func _build_route() -> void:
 	route = route_for_moves(recent_moves)
@@ -1558,7 +1650,8 @@ func _finish_wave() -> void:
 	credits += last_wave_bonus
 	score += roundi(500.0+health*10.0)
 	health = minf(max_health,health+3.0)
-	_add_chest(Loot.roll_rarity(rng,_luck()))
+	_swap_wave_id = int(_add_chest(Loot.roll_rarity(rng,_luck())).id)
+	_swap_receipt = {}
 	phase = "won" if round_no >= max_rounds else "loot"
 	if overgrowth:
 		wild_medals = mini(50,wild_medals+1)
@@ -1581,6 +1674,9 @@ func save_data() -> Dictionary:
 		"towers":[],"enemies":[],"route":[],"combat_report":combat_report.duplicate(true),"achievement_stats":achievement_stats.duplicate(true)
 	}
 	state.gear_presets = gear_presets.duplicate(true)
+	state.pinned_kind = pinned_kind
+	if _swap_wave_id: state.swap_wave_id = _swap_wave_id
+	if not _swap_receipt.is_empty(): state.swap_receipt = _swap_receipt.duplicate()
 	if modern:
 		state.wild = {"rush":overgrowth,"medals":wild_medals,"best":wild_best}
 	state.wave_damage = wave_damage
@@ -1697,7 +1793,23 @@ func load_data(data: Dictionary) -> bool:
 	for key in ["medals","best"]:
 		if typeof(wild.get(key)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(wild[key])): return false
 		if wild[key] < 0 or wild[key] > (3 if key == "best" else 50) or float(wild[key]) != floorf(wild[key]): return false
+	var pin: Variant = state.get("pinned_kind","")
+	if not pin is String or (not pin.is_empty() and pin not in Loot.ATTACHMENTS): return false
+	if state.has("swap_wave_id") and not _whole_id(state.swap_wave_id): return false
+	if state.has("swap_receipt"):
+		var spent: Variant = state.swap_receipt
+		if not spent is Dictionary or state.phase != "loot": return false
+		if not _whole_id(spent.get("source_id")) or not _whole_id(spent.get("received_id")): return false
+		if spent.source_id == spent.received_id: return false
+		for key in ["source","target"]:
+			if not spent.get(key) is String or spent[key] not in Loot.ATTACHMENTS: return false
+		if spent.source == spent.target or not spent.get("rarity") is String or spent.rarity not in Loot.RARITIES: return false
+		if typeof(spent.get("power")) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(spent.power) or spent.power <= 0: return false
 	# Everything below is assignment from a validated own-format save.
+	pinned_kind = pin
+	_swap_wave_id = int(state.get("swap_wave_id",0))
+	_swap_receipt = state.get("swap_receipt",{}).duplicate()
+
 	overgrowth = wild.rush
 	wild_medals = int(wild.medals)
 	wild_best = int(wild.best)

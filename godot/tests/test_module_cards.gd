@@ -38,6 +38,8 @@ func exercise() -> void:
 			var boost: bool = card.item.type == "consumable"
 			var rect := Rect2(Vector2.ZERO,card.size)
 			var labels: Array[String] = []
+			check(Card.effect_name(card.item) == Loot.EFFECT_NAMES[kind], "Shared effect name for "+kind)
+			check(card.tooltip_text.begins_with(Loot.EFFECT_NAMES[kind]+"\n"), "Tooltip uses the same name for "+kind)
 			check(card.get_meta("focus_id") == "item:" + str(card.item.id), "Stable ID for "+kind)
 			check(card.size.y <= 174 and card.size.x <= width, "Tile fits the grid for "+kind)
 			for child in card.get_children():

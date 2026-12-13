@@ -51,11 +51,9 @@ func earn_run() -> RefCounted:
 			run.drain_events()
 			ticks += 1
 		assert(run.phase == "loot", "Seeded player must legitimately clear each warmup round")
-		for chest in run.chests.duplicate():
-			if run.fragments >= int(chest.cost): run.open_chest(chest.id)
-		if round_index == 8:
-			assert(run.buy_chest("legendary").ok)
-			assert(run.buy_chest("rare").ok)
+		# Carry the final warmup drops to the filmed reveal.
+		if round_index < 8 and run.chest_open_plan().count > 0:
+			assert(run.open_all_chests().ok)
 		assert(run.next_round({"puzzle_difficulty":"medium","combat_difficulty":"medium" if round_index == 8 else "easy"}).ok)
 	run.drain_events()
 	return run
@@ -195,19 +193,20 @@ func capture_run() -> void:
 	scene.last_phase = "loot"
 	scene._refresh()
 	mark("loot")
-	scene.dock.open_panel("loot",cells[4])
+	scene.auto_open_chests = false
+	scene._show_next_round()
 	await frames(40)
 	await still("06-open-earned-chests")
-	var chosen: Dictionary = {}
-	for chest in scene.run.chests:
-		if chest.rarity == "legendary": chosen = chest
-	assert(not chosen.is_empty(), "Use the legendary chest purchased with earned credits")
-	scene.dock._loot_table.open_chest(chosen.id)
+	var plan: Dictionary = scene.run.chest_open_plan()
+	assert(plan.count > 0, "At least one earned chest is affordable")
+	var fragments: int = scene.run.fragments
+	scene.reward_hub.act("x")
 	await frames(38)
+	assert(scene.run.fragments == fragments - plan.cost, "Open the quoted batch with earned fragments")
 	await still("07-loot-reveal")
 	await frames(100 if not stills_only else 5)
 	mark("end")
-	var manifest := {"engine":Engine.get_version_info().string,"version":ProjectSettings.get_setting("application/config/version"),"seed":784217,"round":scene.run.round_no,"resolution":[1920,1080],"fps":30,"timeline":steps,"provenance":"Real shipping native Godot scene. Seeded automated solves; first nine rounds simulated through public gameplay actions. No altered damage, enemy stats, rewards, inventory or visual renderer. Legendary chest purchased with earned credits."}
+	var manifest := {"engine":Engine.get_version_info().string,"version":ProjectSettings.get_setting("application/config/version"),"seed":784217,"round":scene.run.round_no,"resolution":[1920,1080],"fps":30,"timeline":steps,"provenance":"Real shipping native Godot scene. Seeded automated solves; first nine rounds simulated through public gameplay actions. No altered damage, enemy stats, rewards, inventory or visual renderer. Only chests from completed waves and defeated enemies."}
 	var file := FileAccess.open(output+"/capture-manifest.json",FileAccess.WRITE)
 	file.store_string(JSON.stringify(manifest,"  "))
 	print("MARKETING_CAPTURE_PASS")

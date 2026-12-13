@@ -7,11 +7,10 @@ const DragIcon = preload("res://scripts/gear_drag_icon.gd")
 var item: Dictionary = {}
 var armed: bool = false
 
-const EFFECT_NAMES: Dictionary = {"rapid":"Rapid fire", "electric":"Chain lightning", "frost":"Frost bolts", "blast":"Explosive bolts", "venom":"Poison bolts", "range":"Long range", "power":"Heavy bolts", "gravity":"Gravity pull", "nova":"Nova pulse", "overclock":"Fire-rate boost", "overcharge":"Damage boost", "freeze":"Slow field", "repair":"Core repair"}
+const EFFECT_NAMES = Loot.EFFECT_NAMES
 var tile_mode: bool = false
 
-# Boosts are spent once. Give them a corked bottle silhouette instead of
-# the reusable module's three-pin base, even when both effects are blue.
+# The corked bottle distinguishes single-use boosts from reusable flowers.
 class BoostIcon extends Icon:
 	func _draw() -> void:
 		var unit := minf(size.x, size.y) / 48.0
@@ -44,7 +43,7 @@ func configure(data: Dictionary, is_armed: bool = false, controller_mode: bool =
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var boost: bool = str(item.get("type","")) == "consumable"
 	var category := "Single-use boost" if boost else "Reusable tower module"
-	tooltip_text = str(item.get("name", "")) + "\n" + category + " · " + str(item.get("rarity", "common")).capitalize() + "\n" + Loot.description(item)
+	tooltip_text = effect_name(item) + "\n" + category + " · " + str(item.get("rarity", "common")).capitalize() + "\n" + Loot.description(item)
 	var rarity: String = str(item.get("rarity", "common"))
 	var color: Color = Loot.rarity_color(rarity)
 	var accent := Color("ffc184") if boost else Color("74e0c3")
@@ -187,12 +186,12 @@ static func _short_stat(data: Dictionary) -> String:
 		"frost": return "%d%% slow · 2 sec" % roundi(minf(70, p * 18))
 		"blast": return "%d%% bolt damage as splash" % roundi(minf(300, p * 35))
 		"venom": return "%d%% bolt damage/s for 3s" % roundi(p * 30)
-		"range": return "+%.2f cells of range" % (p * 0.28)
+		"range": return "+%.2f tiles of range" % (p * 0.28)
 		"power": return "+%d%% bolt damage" % roundi(p * 25)
-		"gravity": return "Pull back %.2f cells" % minf(0.8, p * 0.14)
+		"gravity": return "Pull back %.2f tiles" % minf(0.8, p * 0.14)
 		"nova": return "%d%% bolt damage as pulse" % roundi(minf(250, p * 20))
-		"overclock": return "All towers: 2× fire rate · 20 sec"
-		"overcharge": return "All towers: +60% damage · 20 sec"
-		"freeze": return "All enemies: 60% slow · 12 sec"
+		"overclock": return "2× tower fire rate · 20s"
+		"overcharge": return "+60% tower damage · 20s"
+		"freeze": return "60% slow on all enemies · 12s"
 		"repair": return "Restore up to 10 core health"
 	return "Uses 1 module slot"

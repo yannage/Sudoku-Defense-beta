@@ -42,6 +42,9 @@ func focus() -> String:
 	var item := root.gui_get_focus_owner()
 	return item.text if item is Button else ""
 
+func rewards_open() -> bool:
+	return game.menu_open and is_instance_valid(game.reward_hub) and game.reward_hub.is_visible_in_tree() and game.reward_hub.page == 0
+
 func exercise() -> void:
 	root.size = Vector2i(1280,800)
 	await launch()
@@ -85,7 +88,7 @@ func exercise() -> void:
 		if game.run.phase != "battle": break
 		game.run.update(0.25)
 	await frames()
-	check(game.run.phase == "loot" and focus() == "Play round 2" and not game.dock.is_open(),"Debrief defaults to playing on")
+	check(game.run.phase == "loot" and rewards_open() and not game.dock.is_open(),"A real wave opens Rewards directly")
 	var pending: int = game.run.chests.size()
 	await press(JOY_BUTTON_A)
 	check(not game.menu_open and game.run.round_no == 2 and game.run.phase == "solve", "One press reaches next board")
@@ -109,10 +112,28 @@ func exercise() -> void:
 	var previous_items: int = game.run.items.size()
 	await frames()
 	check(game.run.items.size() > previous_items and game.run.chests.is_empty() and not game.dock.is_open(), "Auto-open deposits rewards without interrupting the debrief")
-	check(focus() == "Play round 2", "Auto-open keeps the next board in focus")
+	check(rewards_open() and game.reward_hub.rewards.size() == 1, "Auto-open shows the earned item on the same rewards screen")
 	var after: int = game.run.items.size()
 	await press(JOY_BUTTON_A)
 	check(game.run.round_no == 2 and game.run.items.size() == after and not game.menu_open, "No second reveal or duplicate reward on the next board")
+	# Reload a manually opened batch before leaving the rewards screen.
+	game.auto_open_chests = false
+	game.run.fragments = 12
+	game.run._add_chest("rare")
+	var remaining: Dictionary = game.run._add_chest("common")
+	game.run.phase = "loot"
+	await frames()
+	await press(JOY_BUTTON_X)
+	check(rewards_open() and game.run.fragments == 2 and game.run.chests.size() == 1 and game.run.items.size() == after+2,"X opens only the affordable batch")
+	var owned: Array = game.run.items.map(func(item): return int(item.id))
+	var pending_id: int = remaining.id
+	await launch()
+	check(focus().contains("Round 2") and focus().contains("Rewards"),"Continue identifies the saved rewards screen")
+	await press(JOY_BUTTON_A)
+	check(rewards_open() and game.run.fragments == 2 and game.run.chests.size() == 1 and int(game.run.chests[0].id) == pending_id,"Continue restores the unopened chest and spent fragments")
+	check(game.run.items.map(func(item): return int(item.id)) == owned,"Reloading does not reroll or duplicate the reward")
+	await press(JOY_BUTTON_A)
+	check(game.run.round_no == 3 and game.run.phase == "solve" and game.run.chests.size() == 1,"One press continues after reload without losing the sealed chest")
 	game.queue_free()
 	await frames()
 	print("CAMPAIGN_MENUS_%s %d checks / %d failures" % ["PASS" if failures == 0 else "FAIL", checks, failures])

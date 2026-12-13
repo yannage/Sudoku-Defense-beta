@@ -65,7 +65,7 @@ func _show_menu(initial: bool = false) -> void:
 	setup.add_theme_constant_override("separation",10)
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	columns.add_child(setup)
-	setup.add_child(label("QUICK TRAY    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
+	setup.add_child(label("REWARDS    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
 	setup.add_child(label("Sudoku Defense",35,WHITE))
 	_trial_warning = label("",18,WHITE)
 	_trial_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -287,12 +287,31 @@ func _retry_defense() -> void:
 # A private victory stops on the real final-wave payout. Temporarily make
 # that payout spendable through the same screens used between campaign waves.
 # The cap never moves and the original launch snapshot stays independent.
+func _replay_rewards() -> bool:
+	return _in_trial
+
+func _close_overlay() -> void:
+	# Back from a winning trial's options must not discard the reward session.
+	if _in_trial and run.phase == "loot" and not has_active_run and is_instance_valid(overlay) and overlay.has_meta("trial_options"):
+		_open_trial_rewards("loot")
+		return
+	super._close_overlay()
+
+func _reward_play() -> void:
+	_rematch()
+
+func _reward_options() -> void:
+	_show_demo_end(true,run.score)
+
 func _open_trial_rewards(panel: String) -> void:
 	if not _in_trial or run.phase not in ["won","loot"] or _before_launch.is_empty(): return
+	var first_clear: bool = run.phase == "won"
 	run.phase = "loot"
 	last_phase = "loot"
 	has_active_run = true
-	_open_management(panel)
+	if first_clear: _maybe_auto_open_chests(true)
+	if panel == "loot": _show_rewards()
+	else: _open_management(panel)
 
 func _return_from_rewards() -> void:
 	# Selecting a module can close the panel to let the player aim at a tower.
@@ -312,7 +331,7 @@ func _rematch() -> void:
 	# earned inventory and the actual spent balances, including unique item IDs.
 	var replay := _before_launch.duplicate(true)
 	var earned: Dictionary = run.save_data()
-	for key in ["credits","fragments","chests","items","next_id","passives","max_health","family_levels","inventory","gear_presets"]:
+	for key in ["credits","fragments","chests","items","next_id","passives","max_health","family_levels","inventory","gear_presets","pinned_kind"]:
 		replay.state[key] = earned.state[key]
 	replay.state.wild.medals = earned.state.wild.medals
 	replay.state.wild.best = earned.state.wild.best
@@ -364,10 +383,14 @@ func _show_demo_end(defended: bool, final_score: int) -> void:
 	if not _in_trial:
 		super._show_demo_end(defended,final_score)
 		return
+	if defended and run.phase == "won" and not _before_launch.is_empty():
+		_open_trial_rewards("loot")
+		return
 	has_active_run = false
 	var managing: bool = run.phase == "loot"
 	var claim: bool = defended and not _before_launch.is_empty()
 	var box := _modal(692,560 if claim else 430)
+	if claim: overlay.set_meta("trial_options",true)
 	box.add_child(label("ROUND %02d    /    %s" % [trial_round,_trial_name().to_upper()],15,MINT))
 	var heading := HBoxContainer.new()
 	heading.add_theme_constant_override("separation",20)
@@ -408,10 +431,10 @@ func _show_demo_end(defended: bool, final_score: int) -> void:
 		actions.add_theme_constant_override("separation",10)
 		box.add_child(actions)
 		var ready: int = run.chest_open_plan().count
-		var chests := "Chests  ·  %d of %d ready" % [ready,run.chests.size()] if not run.chests.is_empty() else "Chests"
+		var chests := "Rewards  ·  %d ready" % ready if ready else "Rewards"
 		actions.add_child(_reward_choice("loot",chests,"%d fragments available" % run.fragments))
 		actions.add_child(_reward_choice("camp","Camp  ·  Upgrades","%d credits available" % run.credits))
-		box.add_child(label("Open chests for modules and boosts. Lucky Spin is optional in Camp.",16,MUTED))
+		box.add_child(label("Rematch keeps your upgrades and refills the core.",16,MUTED))
 		if managing:
 			var rematch := button("Rematch with rewards",_rematch,true)
 			box.add_child(rematch)

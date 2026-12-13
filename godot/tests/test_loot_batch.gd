@@ -133,7 +133,7 @@ func test_reward_screen() -> void:
 	await frames(5)
 	check(is_instance_valid(table._open_all) and not table._open_all.disabled,"Open All is a reachable action with affordable chests")
 	check(Rect2(Vector2.ZERO,table.size).encloses(table._open_all.get_rect()),"Open All fits inside the short landscape view")
-	check(not table._open_all.get_rect().intersects(table._buy.get_rect()),"Open All and Buy have separate click targets")
+	check(not table._open_all.get_rect().intersects(table._footer.get_rect()),"Open All and its fragment note have separate space")
 	await screenshot("open-all-short")
 	var before_count: int = game.items.size()
 	table._open_all.pressed.emit()

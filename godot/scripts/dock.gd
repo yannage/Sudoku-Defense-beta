@@ -8,6 +8,8 @@ const StrategyFeedback = preload("res://scripts/strategy_feedback.gd")
 
 signal changed(result: Dictionary)
 signal closed()
+signal lucky_swap_requested()
+signal grid_requested()
 signal cell_requested(cell: int)
 signal item_armed(item_id: String)
 signal family_preview_requested(number: int)
@@ -46,11 +48,7 @@ var _armed_id: String = ""
 var _selected_module_ids: Array[String] = []
 var _message: String = ""
 var _reward: Dictionary = {}
-var _slot_result: Dictionary = {}
-var _show_odds: bool = false
 var _reveal_animated: bool = false
-var _slot_animated: bool = false
-var _camp_spin_open := false
 var _shell: PanelContainer
 var _body: VBoxContainer
 var _scroll: ScrollContainer
@@ -179,7 +177,6 @@ func controller_back() -> bool:
 		tray.go_back()
 		return true
 	if not _opened: return false
-	if current_panel == "camp" and _camp_back(): return true
 	if current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.opening and not _loot_table.reward.is_empty():
 		_loot_table.dismiss_reward()
 		return true
@@ -422,7 +419,6 @@ func _build_shell() -> void:
 func open_panel(kind: String, cell: int = -1, preserve_controller_context: bool = false) -> void:
 	_leave_tray()
 	if not preserve_controller_context: cancel_controller_context()
-	_camp_reset()
 	current_panel = kind
 	_loadout_key = ""
 	_confirm_replace = false
@@ -450,7 +446,6 @@ func _focus_current() -> void:
 
 func close_panel(preserve_armed: bool = false) -> void:
 	_leave_tray()
-	_camp_reset()
 	_loadout_key = ""
 	_confirm_replace = false
 	cancel_controller_context()
@@ -468,7 +463,6 @@ func reset_for_run() -> void:
 	_bag_filter = "all"
 	_show_reserves = false
 	_recent_item_ids.clear()
-	_slot_result.clear()
 	_armed_id = ""
 	_message = ""
 	selected_cell = -1
@@ -506,7 +500,6 @@ func refresh(preserve_focus: bool = true) -> void:
 	var focus_owner: Control = get_viewport().gui_get_focus_owner()
 	var restore_focus: bool = preserve_focus and is_instance_valid(focus_owner) and _shell.is_ancestor_of(focus_owner)
 	var focus_id: String = str(focus_owner.get_meta("focus_id", "")) if restore_focus else ""
-	if current_panel == "loot" and focus_id == "buy:chest": restore_focus = false
 	var old_focus_index: int = _focusable_buttons().find(focus_owner) if restore_focus else -1
 	if is_instance_valid(_loot_table):
 		if _loot_table.get_parent() != self: _loot_table.reparent(self)
@@ -517,8 +510,8 @@ func refresh(preserve_focus: bool = true) -> void:
 	var top: HBoxContainer = HBoxContainer.new()
 	_body.add_child(top)
 	var picking := controller_picker_slot >= 0 and controller_context_active()
-	var names: Dictionary = {"tower":"TOWER WORKSHOP", "bag":"MODULES", "loot":"CHESTS", "camp":"LUCKY SPIN" if _camp_spin_open else "CAMP"}
-	var captions := {"tower":"UPGRADE  /  FIT", "bag":"EQUIP  /  USE BOOSTS", "loot":"OPEN WITH FRAGMENTS", "camp":"OPTIONAL  /  10 CREDITS" if _camp_spin_open else "RUN UPGRADES"}
+	var names: Dictionary = {"tower":"TOWER WORKSHOP", "bag":"MODULES", "loot":"CHESTS", "camp":"CAMP"}
+	var captions := {"tower":"UPGRADE  /  FIT", "bag":"EQUIP  /  USE BOOSTS", "loot":"OPEN WITH FRAGMENTS", "camp":"RUN UPGRADES"}
 	if picking:
 		names.bag = "FIT A MODULE" if _picker_original_id.is_empty() else "SWAP A MODULE"
 		captions.bag = "TOWER %d    /    R%d C%d" % [run.towers[selected_cell].number,selected_cell/9+1,selected_cell%9+1]
@@ -535,7 +528,7 @@ func refresh(preserve_focus: bool = true) -> void:
 	var title: Label = _label(str(names.get(current_panel, "LOADOUT")), 17, TEXT)
 	title.clip_text = true
 	heading_text.add_child(title)
-	var nested: bool = picking or _camp_spin_open or not _loadout_key.is_empty() or (current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.reward.is_empty())
+	var nested: bool = picking or not _loadout_key.is_empty() or (current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.reward.is_empty())
 	var close_button: Button = _button(_hint("B") if controller_mode else ("‹" if nested else "×"),func():
 		if not controller_back(): close_panel()
 	, false, false, 34, "close")
@@ -546,7 +539,7 @@ func refresh(preserve_focus: bool = true) -> void:
 	var tabs: HBoxContainer = HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 4)
 	_body.add_child(tabs)
-	tabs.visible = current_panel != "loot" and not picking and not _camp_spin_open
+	tabs.visible = current_panel != "loot" and not picking
 	for tab in ["tower", "bag", "loot", "camp"]:
 		var tab_kind: String = str(tab)
 		var text_value: String = str({"tower":"Tower", "bag":"Modules", "loot":"Chests", "camp":"Camp"}[tab_kind])
@@ -574,6 +567,11 @@ func refresh(preserve_focus: bool = true) -> void:
 		var inventory := _label("%d spare   ·   %d boost%s" % [count,run.items.size()-count,"" if run.items.size()-count == 1 else "s"],13,MINT)
 		inventory.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		money.add_child(inventory)
+		if _loadout_key.is_empty() and run.phase in ["solve","prep","battle"]:
+			var grid_btn := _button("3×3",func(): grid_requested.emit(),false,false,35,"gear:grid")
+			grid_btn.tooltip_text = _hint("View · Browse stacked modules, pin an effect, or use boosts.")
+			grid_btn.accessibility_name = "Module grid"
+			money.add_child(grid_btn)
 		if not _portrait: money.add_child(_plan_button())
 	else:
 		var credits := _label("%d credits" % int(run.credits),15,GOLD)
@@ -583,7 +581,7 @@ func refresh(preserve_focus: bool = true) -> void:
 			money.add_child(_label("%d fragments" % int(run.fragments), 15, Color("cfbcff")))
 		elif current_panel == "camp":
 			money.add_child(_label("After the wave" if run.phase != "loot" else "Spend or save",13,MUTED))
-	if _portrait and current_panel != "loot" and not picking and not _camp_spin_open:
+	if _portrait and current_panel != "loot" and not picking:
 		# Keep a whole module tile reachable below the board. The top HUD already
 		# shows resources; combine navigation and close into one touch-sized row.
 		heading.hide()
@@ -640,8 +638,6 @@ func refresh(preserve_focus: bool = true) -> void:
 	# tree. Reapply the viewport bounds after that pass so a transient minimum
 	# cannot leave the sheet stretched beyond the screen.
 	_apply_layout.call_deferred()
-	if not restore_focus and current_panel == "loot" and focus_id == "buy:chest":
-		_focus_current.call_deferred()
 	if restore_focus:
 		var focus_found: bool = false
 		if not focus_id.is_empty():
@@ -1152,7 +1148,7 @@ func _quick_fit(content: VBoxContainer, cell: int, zone: Dictionary) -> void:
 		_act("equip_item",[cell,item_id])
 		_focus_id("slot:%d" % mini(4,run.towers[cell].attachments.size()))
 	,false,false,53,"gear:quick")
-	quick.tooltip_text = str(choice.name) + " · " + str(choice.rarity).capitalize() + "\n" + Loot.description(choice)
+	quick.tooltip_text = Card.effect_name(choice) + " · " + str(choice.rarity).capitalize() + "\n" + Loot.description(choice)
 	quick.add_theme_font_size_override("font_size",13)
 	_selection_style(quick,true)
 	content.add_child(quick)
@@ -1257,53 +1253,19 @@ func _plan_panel(content: VBoxContainer) -> void:
 		if fitted.is_empty(): _note(content,"Fit a module on a tower to save its setup.",GOLD)
 
 
-func _camp_reset() -> void:
-	_camp_spin_open = false
-	_show_odds = false
-	_slot_result = {}
-	_slot_animated = false
-
 func _camp_initial_focus() -> String:
-	if _camp_spin_open:
-		if _slot_result.is_empty(): return "slot:odds"
-		var reward: Dictionary = _slot_result.reward
-		return "slot:reward" if reward.item != null or reward.chest != null else "slot:again"
 	if run.phase == "loot":
 		for kind in ["power", "salvage", "vitality"]:
 			if run.credits >= run.passive_cost(kind): return "passive:" + kind
-	return "slot:open"
+		return "camp:swap"
+	return "close"
 
-func _camp_show_spin() -> void:
-	if not _opened or current_panel != "camp" or run == null: return
-	_camp_reset()
-	_camp_spin_open = true
-	_message = ""
-	if is_instance_valid(_scroll): _scroll.scroll_vertical = 0
-	# Enter on a free action. Another confirm can inspect odds but cannot spend.
-	refresh(false)
-	_focus_id("slot:odds")
-
-func _camp_back() -> bool:
-	if not _opened or current_panel != "camp" or not _camp_spin_open: return false
-	if _show_odds:
-		_camp_toggle_odds()
-	else:
-		_camp_reset()
-		refresh(false)
-		_focus_id("slot:open")
-	return true
-
-func _camp_toggle_odds() -> void:
-	_show_odds = not _show_odds
-	if is_instance_valid(_scroll): _scroll.scroll_vertical = 0
-	refresh(false)
-	_focus_id("slot:odds")
+func _preview_swap() -> void:
+	if _opened and current_panel == "camp" and run.phase == "loot":
+		lucky_swap_requested.emit()
 
 func _camp_panel(content: VBoxContainer) -> void:
 	content.add_theme_constant_override("separation",8)
-	if _camp_spin_open:
-		_camp_spin_page(content)
-		return
 	_section(content,"RUN UPGRADES" if _portrait else "GUARANTEED","Until run ends")
 	if run.phase != "loot":
 		_note(content,"Spend credits after the wave.",GOLD)
@@ -1311,23 +1273,23 @@ func _camp_panel(content: VBoxContainer) -> void:
 		_note(content,"Save credits for a run upgrade.",MUTED)
 	for kind in ["power","salvage","vitality"]:
 		_camp_choice(content,kind)
-	_section(content,"OPTIONAL","Random reward")
-	_camp_choice(content,"spin")
+	_section(content,"OPTIONAL","One per wave")
+	_camp_choice(content,"swap")
 
 func _camp_choice(content: VBoxContainer, kind: String) -> void:
-	var spin := kind == "spin"
+	var swap := kind == "swap"
 	var level := int(run.passives.get(kind,0))
-	var value := Loot.SLOT_COST if spin else int(run.passive_cost(kind))
-	var enabled: bool = spin or (run.phase == "loot" and run.credits >= value)
-	var titles := {"power":"Root reactor","salvage":"Salvage","vitality":"Living core","spin":"Lucky Spin"}
+	var value := Loot.SWAP_COST if swap else int(run.passive_cost(kind))
+	var enabled: bool = run.phase == "loot" and (swap or run.credits >= value)
+	var titles := {"power":"Root reactor","salvage":"Salvage","vitality":"Living core","swap":"Lucky Swap"}
 	var effects := {
 		"power":"All towers · +%d%% → +%d%% base damage" % [level*9,(level+1)*9],
 		"salvage":"Better chests and more chances for extra fragments.",
 		"vitality":"Max core health %d → %d. Heal 4 now." % [run.max_health,run.max_health+4],
-		"spin":"Check odds · %d credits per spin" % value,
+		"swap":"Preview free · %d credits to exchange a spare" % value,
 	}
-	var activate := _camp_show_spin if spin else _act.bind("buy_passive",[kind])
-	var choice := _button("",activate,false,not enabled,74 if not _portrait else 86,"slot:open" if spin else "passive:"+kind)
+	var activate := _preview_swap if swap else _act.bind("buy_passive",[kind])
+	var choice := _button("",activate,false,not enabled,74 if not _portrait else 86,"camp:swap" if swap else "passive:"+kind)
 	choice.tooltip_text = str(titles[kind]) + " · " + str(effects[kind])
 	if not enabled:
 		choice.tooltip_text += "\nAvailable after the wave." if run.phase != "loot" else "\nNeed %d more credits." % [value-run.credits]
@@ -1356,108 +1318,13 @@ func _camp_choice(content: VBoxContainer, kind: String) -> void:
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation",4)
 	words.add_child(line)
-	var title := _label(titles[kind] if spin else "%s   Lv %d" % [titles[kind],level],14,TEXT)
+	var title := _label(titles[kind] if swap else "%s   Lv %d" % [titles[kind],level],14,TEXT)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	line.add_child(title)
-	line.add_child(_label("View  ›" if spin else "%d credits" % value,12,MINT if spin else GOLD if enabled else MUTED))
+	line.add_child(_label("View  ›" if swap else "%d credits" % value,12,MINT if swap else GOLD if enabled else MUTED))
 	var effect := _label(effects[kind],13,Color("b9d0d7") if enabled else MUTED)
 	effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	words.add_child(effect)
-
-func _camp_spin_page(content: VBoxContainer) -> void:
-	_section(content,"PRIZE ODDS" if _show_odds else ("YOUR REWARD" if not _slot_result.is_empty() else "POSSIBLE PRIZES"),"Credits")
-	if _show_odds:
-		_camp_odds(content)
-		return
-	var result := not _slot_result.is_empty()
-	var rewards: Dictionary = _slot_result.get("reward",{})
-	var panel := _panel(Color("755d3c"))
-	content.add_child(panel)
-	var stack := VBoxContainer.new()
-	stack.add_theme_constant_override("separation",7)
-	panel.add_child(stack)
-	var reels := HBoxContainer.new()
-	reels.add_theme_constant_override("separation",6)
-	stack.add_child(reels)
-	var symbols: Array = _slot_result.get("reels",["gear","credit","chest-common"])
-	for i in range(3):
-		var reel := _panel(Color("3a474b"))
-		reel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		reels.add_child(reel)
-		var symbol := str(symbols[i])
-		var tint := Loot.rarity_color(symbol.trim_prefix("chest-")) if symbol.begins_with("chest-") else GOLD
-		if symbol == "gear":
-			symbol = str(rewards.item.kind) if result else "rapid"
-			tint = Color(Loot.KIND_COLORS.get(symbol,"74e0c3"))
-		var art := _icon(symbol,tint,Vector2(41,43))
-		reel.add_child(art)
-		if result and not _slot_animated and not reduced_motion:
-			art.modulate.a = 0.16
-			art.create_tween().tween_property(art,"modulate:a",1.0,0.13).set_delay(0.08*i)
-	if result:
-		_slot_animated = true
-		_camp_receipt(stack,content,rewards)
-	else:
-		_note(stack,"Win credits, a module or a sealed chest. You may get fewer credits back.",TEXT)
-		if run.phase != "loot":
-			_note(content,"Available after the wave.",GOLD)
-		elif run.credits < Loot.SLOT_COST:
-			var need := Loot.SLOT_COST - int(run.credits)
-			_note(content,"Need %d more credit%s." % [need,"" if need == 1 else "s"],GOLD)
-		content.add_child(_button("View odds",_camp_toggle_odds,false,false,42,"slot:odds"))
-		var can_spin: bool = run.phase == "loot" and run.credits >= Loot.SLOT_COST
-		content.add_child(_button("Spin for %d credits" % Loot.SLOT_COST,_spin,true,not can_spin,46,"slot:spin"))
-	content.add_child(_button("Back to Camp",_camp_back,false,false,42,"slot:back"))
-
-func _camp_receipt(stack: VBoxContainer, content: VBoxContainer, reward: Dictionary) -> void:
-	var amount := int(_slot_result.credits)
-	var net := int(_slot_result.net_credits)
-	var receipt := "Spent %d   ·   Won %d   ·   Net %s%d" % [_slot_result.cost,amount,"+" if net > 0 else "",net]
-	var status := _label(receipt,14,GOLD if net < 0 else MINT)
-	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	stack.add_child(status)
-	if reward.item != null:
-		_note(stack,"%s added to Modules." % Card.effect_name(reward.item),TEXT)
-		content.add_child(_button("View new module",_show_new_gear.bind([reward.item]),true,false,44,"slot:reward"))
-	elif reward.chest != null:
-		_note(stack,"%s chest added to Chests. Open with %d fragments." % [str(reward.chest.rarity).capitalize(),reward.chest.cost],TEXT)
-		content.add_child(_button("View new chest",_camp_view_chest.bind(int(reward.chest.id)),true,false,44,"slot:reward"))
-	else:
-		_note(stack,"Credits added to your balance.",TEXT)
-	content.add_child(_button("Spin options",_camp_show_spin,false,false,42,"slot:again"))
-
-func _camp_view_chest(id: int) -> void:
-	open_panel("loot",selected_cell)
-	_loot_table.focus_chest(id)
-
-func _camp_odds(content: VBoxContainer) -> void:
-	content.add_child(_button("Back to Lucky Spin",_camp_toggle_odds,false,false,42,"slot:odds"))
-	var odds := VBoxContainer.new()
-	odds.add_theme_constant_override("separation",6)
-	content.add_child(odds)
-	var chest_units := 0
-	var credits_units := 0
-	for outcome in Loot.SLOT_TABLE:
-		credits_units += int(outcome.units)*int(outcome.credits)
-		if outcome.chest != "":
-			chest_units += int(outcome.units)
-			continue
-		_camp_chance(odds,outcome.label,int(outcome.units))
-	_camp_chance(odds,"10 credits + sealed chest",chest_units)
-	_note(content,"Average payout %.1f credits per %d spent, plus any modules or chests." % [credits_units/1000.0,Loot.SLOT_COST],GOLD)
-	_note(content,"Chests still need fragments. Odds per spin include 2% common, 1.5% uncommon, 1% rare, 0.4% epic and 0.1% legendary.")
-	content.add_child(_button("Back to Lucky Spin",_camp_toggle_odds,false,false,42,"slot:odds_done"))
-
-func _camp_chance(parent: VBoxContainer, prize: String, units: int) -> void:
-	var row := HBoxContainer.new()
-	parent.add_child(row)
-	var chance := _label("%d%%" % [units/10],14,MINT)
-	chance.custom_minimum_size.x = 42
-	row.add_child(chance)
-	var label := _label(prize,14,TEXT)
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	row.add_child(label)
 
 func _mini_grid(content: VBoxContainer, heading: bool = true) -> void:
 	var selected_family: int = int(run.towers[selected_cell].number) if run.towers.has(selected_cell) else 0
@@ -1507,18 +1374,6 @@ func _mini_grid(content: VBoxContainer, heading: bool = true) -> void:
 func _open_chest(id) -> void:
 	_ensure_loot_table()
 	_loot_table.open_chest(id)
-
-func _spin() -> void:
-	if not _opened or current_panel != "camp" or not _camp_spin_open or _show_odds or not _slot_result.is_empty(): return
-	if run.phase != "loot" or run.credits < Loot.SLOT_COST: return
-	var result: Dictionary = run.spin_slots()
-	_message = ""
-	if bool(result.get("ok", false)):
-		_slot_result = result.duplicate(true)
-		_slot_animated = false
-		_controller_focus_id = _camp_initial_focus()
-	else: _message = str(result.get("message", ""))
-	changed.emit(result)
 
 func _act(method: String, args: Array = []) -> void:
 	var result: Dictionary = run.callv(method, args)
@@ -1628,7 +1483,7 @@ func _stat(parent: HBoxContainer, title: String, value: String) -> void:
 	box.add_child(_label(value, 19, TEXT))
 
 func _navigation_icon(kind: String, minimum: Vector2) -> Control:
-	if kind == "tower": return _icon("power",GOLD,minimum)
+	if kind == "tower": return _icon("tower",GOLD,minimum)
 	var icon := QuickIcon.new()
 	icon.icon_kind = {"bag":"gear","loot":"chest","camp":"camp"}.get(kind,"gear")
 	icon.custom_minimum_size = minimum

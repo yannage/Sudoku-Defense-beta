@@ -16,7 +16,6 @@ const TEXT := Color("edf7ef")
 const MUTED := Color("9cb5bc")
 const MINT := Color("83e7c1")
 const FRAGMENT := Color("c5b4ff")
-const CREDIT := Color("ffc184")
 
 var run
 var reduced_motion := false
@@ -42,8 +41,6 @@ var _continue: Button
 var _equip: Button
 var _previous: Button
 var _next: Button
-var _buy: Button
-var _buy_note: Label
 var _open_all: Button
 var _page_label: Label
 var _reward_page := 0
@@ -150,15 +147,6 @@ func refresh() -> void:
 		_view.add_child(_previous)
 		_view.add_child(_next)
 		_view.add_child(_page_label)
-	if str(run.phase) == "loot":
-		var price: int = run.chest_price("common")
-		_buy = _button("Buy sealed chest  ·  %d credits" % price,_buy_chest,"buy:chest",CREDIT)
-		_buy.disabled = int(run.credits) < price
-		_buy_note = _label("Common chest  ·  %d fragments to open" % Loot.FRAGMENT_COSTS[0],13,CREDIT)
-		_buy_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_buy.tooltip_text = _buy_note.text
-		_view.add_child(_buy)
-		_view.add_child(_buy_note)
 	if count > 0:
 		var ready: int = int(plan.count)
 		var left: int = int(plan.remaining_count)
@@ -211,8 +199,6 @@ func _clear_view() -> void:
 	_equip = null
 	_previous = null
 	_next = null
-	_buy = null
-	_buy_note = null
 	_open_all = null
 	_page_label = null
 	_reward_previous = null
@@ -331,7 +317,6 @@ func _present_opening(result: Dictionary, id: String, stage: Control, caption: S
 	_opening_id = id
 	_opening_stage = stage
 	for card in _cards: card.disabled = true
-	if is_instance_valid(_buy): _buy.disabled = true
 	if is_instance_valid(_open_all): _open_all.disabled = true
 	if is_instance_valid(_previous): _previous.disabled = true
 	if is_instance_valid(_next): _next.disabled = true
@@ -446,7 +431,7 @@ func _add_reward_card(item: Dictionary) -> void:
 	body.add_child(stat)
 	var tag: Label = _label(str(item.get("rarity","common")).to_upper()+"  ·  "+("ONE-USE BOOST" if str(item.get("type","")) == "consumable" else "TOWER MODULE"),10,color)
 	body.add_child(tag)
-	card.tooltip_text = str(item.get("name",""))+"\n"+Loot.description(item)
+	card.tooltip_text = ItemCard.effect_name(item)+"\n"+Loot.description(item)
 
 func dismiss_reward() -> void:
 	if opening: return
@@ -465,19 +450,7 @@ func _request_new_gear() -> void:
 	dismiss_reward()
 	gear_requested.emit(earned)
 
-func _buy_chest() -> void:
-	if run == null or opening or not reward.is_empty(): return
-	var result: Dictionary = run.buy_chest("common")
-	_message = str(result.get("message",""))
-	if result.ok:
-		_message = "Sealed chest added. Open it for %d fragments." % int(result.chest.cost)
-		result.message = _message
-	changed.emit(result)
-	if result.ok: focus_chest(int(result.chest.id))
-	else: refresh()
-
 func focus_chest(id: int) -> void:
-	# Purchases and spin rewards land on the actual chest even on a later page.
 	# Keep any unacknowledged reveal intact and never spend on the player's behalf.
 	if run == null or not is_inside_tree() or opening or not reward.is_empty(): return
 	# The table may still be switching from a narrow dock to the full sheet.
@@ -527,14 +500,13 @@ func preferred_focus() -> Control:
 		if not card.disabled: return card
 	if is_instance_valid(_next) and not _next.disabled: return _next
 	if is_instance_valid(_previous) and not _previous.disabled: return _previous
-	# A confirm after the last reveal should never purchase a sealed chest.
 	if is_instance_valid(fallback_focus) and fallback_focus.is_visible_in_tree(): return fallback_focus
 	return null
 
 func _restore_focus() -> void:
 	if not is_visible_in_tree() or _focused_id.is_empty(): return
 	for button in find_children("*","Button",true,false):
-		if str(button.get_meta("focus_id","")) == _focused_id and not button.disabled and button != _buy:
+		if str(button.get_meta("focus_id","")) == _focused_id and not button.disabled:
 			button.grab_focus()
 			return
 
@@ -589,10 +561,8 @@ func _layout() -> void:
 		_refresh_capacity.call_deferred()
 	_place(_title,Rect2(16,4,w-32,34))
 	_place(_subtitle,Rect2(16,38,w-32,42 if portrait else 24))
-	var buying := is_instance_valid(_buy)
 	var opening_action := is_instance_valid(_open_all)
-	var stack: bool = portrait and buying and opening_action
-	var footer_space: float = 156 if stack else 82 if buying or opening_action else 34
+	var footer_space: float = 82 if opening_action else 34
 	var pager_space: float = 50 if is_instance_valid(_previous) else 0
 	var table_top: float = 86 if portrait else 68
 	var table_h: float = h-table_top-footer_space-pager_space
@@ -622,18 +592,11 @@ func _layout() -> void:
 		_place(_previous,Rect2(16,y,page_w,40))
 		_place(_next,Rect2(w-16-page_w,y,page_w,40))
 		_place(_page_label,Rect2(16+page_w,y,w-32-page_w*2,40))
-	# The two currencies have separate actions and explicit, visible costs.
-	var both := buying and opening_action
-	var column_w := minf(344,w*0.5-24) if both and not stack else minf(450,w-32)
-	var open_x := w*0.5-column_w-8 if both and not stack else (w-column_w)*0.5
-	var buy_x := w*0.5+8 if both and not stack else (w-column_w)*0.5
+	var column_w := minf(450,w-32)
+	var open_x := (w-column_w)*0.5
 	var open_y := h-footer_space+6.0
-	_footer.visible = not buying or opening_action
 	if opening_action: _place(_open_all,Rect2(open_x,open_y,column_w,44))
 	_place(_footer,Rect2(open_x,open_y+48 if opening_action else h-27,column_w,21))
-	if buying:
-		_place(_buy,Rect2(buy_x,h-76,column_w,44))
-		_place(_buy_note,Rect2(buy_x,h-28,column_w,21))
 
 func _page_capacity() -> int:
 	if size.x < 680:

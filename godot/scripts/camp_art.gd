@@ -35,11 +35,11 @@ func _draw() -> void:
 			for x in [13,27]:
 				_voxel(Vector2(x,10),6.5,3,5,Color("f98b99"))
 			_voxel(Vector2(11,8),2.4,1.2,2,Color("ffd0cc"))
-		"spin":
-			_voxel(Vector2(20,24),14,7,5,Color("b47f42"))
-			_voxel(Vector2(20,13),12,6,13,Color("487085"))
-			_voxel(Vector2(20,10),14,7,4,Color("efb257"))
-			for i in range(3):
-				_voxel(Vector2(11+i*6,17+i*2.5),3,1.5,5,Color("f9e1a6"))
-			_voxel(Vector2(33,13),1.5,0.8,12,Color("afc4d1"))
-			_voxel(Vector2(33,9),3.5,1.8,5,Color("e66c73"))
+		"swap":
+			for i in 2:
+				var tone := Color("85f5ca") if i == 0 else Color("ffbb72")
+				var y := 11 + i*13
+				for x in [11,17,23,29]:
+					_voxel(Vector2(x,y),4,2.8,4,tone)
+				for step in [-1,1]:
+					_voxel(Vector2(24 if i == 0 else 16,y+step*4),4,2.8,4,tone)

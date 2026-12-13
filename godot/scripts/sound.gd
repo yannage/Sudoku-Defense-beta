@@ -81,6 +81,11 @@ func click() -> void:
 	_begin_interaction()
 	_play("click", -9.0)
 
+func chest_reveal(tier: int) -> void:
+	_begin_interaction()
+	_play("chest_rare" if tier >= 2 else "chest",-3.0,0.92 + 0.07*clampi(tier,0,4))
+	if tier == 4: _play("loot",-8.0,1.35)
+
 func set_muted(value: bool) -> void:
 	muted = value
 	if not _initialized:
@@ -210,7 +215,7 @@ func play_event(event: Dictionary) -> void:
 		"upgrade":
 			_begin_interaction()
 			_play("upgrade", -4.0)
-		"equip", "unequip":
+		"equip", "unequip", "lucky_swap":
 			_begin_interaction()
 			_play("equip", -3.0)
 		"item_used", "itemUsed", "consumable":

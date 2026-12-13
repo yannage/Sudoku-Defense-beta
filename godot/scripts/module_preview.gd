@@ -22,8 +22,8 @@ static func _value(run, cell: int, stats: Dictionary, kind: String) -> String:
 	return "–"
 
 static func _delta(run, cell: int, before: Dictionary, after: Dictionary, kind: String) -> String:
-	var label := str({"power":"Bolt damage","rapid":"Shots / sec","range":"Range (cells)" if run.phase == "solve" else "Path in range",
-		"electric":"Jumps × first hit","frost":"Slow","venom":"Poison / sec","blast":"Splash damage","nova":"Pulse damage","gravity":"Pull (cells)"}.get(kind,"Effect"))
+	var label := str({"power":"Bolt damage","rapid":"Shots / sec","range":"Range (tiles)" if run.phase == "solve" else "Path in range",
+		"electric":"Jumps × first hit","frost":"Slow","venom":"Poison / sec","blast":"Splash damage","nova":"Pulse damage","gravity":"Pull (tiles)"}.get(kind,"Effect"))
 	var start := _value(run,cell,before,kind)
 	var end := _value(run,cell,after,kind)
 	if kind == "range" and run.phase != "solve":

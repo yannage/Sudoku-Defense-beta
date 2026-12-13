@@ -5,6 +5,7 @@ const RunScript = preload("res://scripts/run.gd")
 const BoardScript = preload("res://scripts/board.gd")
 const CanvasBoardScript = preload("res://scripts/board_canvas.gd")
 const RenderProfile = preload("res://scripts/render_profile.gd")
+const RewardHub = preload("res://scripts/reward_hub.gd")
 const DockScript = preload("res://scripts/dock.gd")
 const SoundScript = preload("res://scripts/sound.gd")
 const DropScript = preload("res://scripts/board_drop.gd")
@@ -58,6 +59,8 @@ var _display_revision := 0
 var reduced_motion := false
 var board_notes := true
 var auto_open_chests := false
+var reward_hub: RewardHub
+var _auto_rewards: Array = []
 var reserve_mode := false
 var preferences = PreferencesScript.new()
 var tutorial = FirstRoundGuide.new()
@@ -382,7 +385,7 @@ func _build_ui() -> void:
 	positioned(loot_button,Rect2(1092,149,164,46))
 	_add_quick_icon(loot_button,"chest")
 	var camp: Button = hud("camp", button("Camp",func(): _toggle_dock("camp")))
-	camp.tooltip_text = "Spend credits on run upgrades after a wave. Lucky Spin is optional."
+	camp.tooltip_text = "Spend credits on upgrades or preview a Lucky Swap after the wave."
 	positioned(camp,Rect2(1092,204,164,46))
 	_add_quick_icon(camp,"camp")
 	var camera_button: Button = hud("camera",button("Camera",_toggle_camera_mode))
@@ -460,6 +463,8 @@ func _build_ui() -> void:
 	dock.setup(run)
 	dock.set_reduced_motion(reduced_motion)
 	dock.changed.connect(_action)
+	dock.grid_requested.connect(_show_module_grid)
+	dock.lucky_swap_requested.connect(_show_rewards.bind(2))
 	dock.tray.cycle.connect(_cycle_tower)
 	dock.tray.visibility_changed.connect(_sync_dock_layout,CONNECT_DEFERRED)
 	dock.tray.choose.connect(func(cell: int): _select(cell,false,false))
@@ -811,10 +816,15 @@ func _process(dt: float) -> void:
 	if world.has_method("set_panel_open"): world.set_panel_open(dock.is_open() and not dock.tray_active())
 	_update_attachment_preview()
 	world.tick(minf(dt,0.05))
-	for event in run.drain_events():
+	var events: Array = run.drain_events()
+	# A batch gets one cue for the highest tier, even with dozens of items.
+	var chest_tone := -1
+	for event in events:
 		tutorial.event_seen(event)
 		world.play_event(event)
-		sound.play_event(event)
+		if event.type == "chest_open":
+			chest_tone = maxi(chest_tone,RunScript.Loot.rarity_index(event.rarity))
+		else: sound.play_event(event)
 		if event.type == "kill" and event.get("kind") == "boss" and run.modern and not reduced_motion and not cleanup_fast:
 			_boss_beat = .24
 		wrong_guess_feedback.play_event(event)
@@ -826,6 +836,7 @@ func _process(dt: float) -> void:
 			elif run.towers.size() >= 2:
 				_toast(_controller_hint("Keep solving, or press Y to see the path.") if controller_used else "Keep solving, or choose Prepare defense to see the path.")
 				_coaching = false
+	if chest_tone >= 0: sound.chest_reveal(chest_tone)
 	sound.sync_wild(run,dt,blocked)
 	tutorial.observe()
 	if notice_time > 0:
@@ -855,7 +866,7 @@ func _process(dt: float) -> void:
 			_show_next_round(_maybe_auto_open_chests(true))
 		elif run.phase in ["won","lost"] and not menu_open and not tutorial.active:
 			_show_result()
-		if run.phase in ["loot","won"] and run.modern and not reduced_motion and is_instance_valid(overlay) and not tutorial.active:
+		if run.phase in ["loot","won"] and run.modern and not reduced_motion and is_instance_valid(overlay) and not tutorial.active and not _rewards_active():
 			# The garden gets a brief victory beat. Never delay the buttons.
 			overlay.modulate.a = 0.0
 			var reveal := overlay.create_tween()
@@ -1659,7 +1670,9 @@ func _maybe_auto_open_chests(summary: bool = false) -> String:
 	var result: Dictionary = run.open_all_chests()
 	if not bool(result.get("ok",false)): return ""
 	_action(result)
-	if summary: return str(result.message)
+	if summary:
+		_auto_rewards = result.rewards.duplicate(true)
+		return str(result.message)
 	dock.open_panel("loot",selected_cell)
 	dock._loot_table.present_rewards(result)
 	return ""
@@ -2565,7 +2578,7 @@ func _help() -> void:
 		"01  SOLVE  ·  Each row, column and 3×3 box uses 1–9 once. Tap an empty square, then tap its number or press 1–9 on the number row or numpad (Num Lock on). Choose Prepare defense when ready. Timed runs also advance when the clock expires, and a wrong answer costs up to 5 seconds. Untimed runs give you as long as you want.",
 		"02  PREPARE  ·  Choose a tower. Spend credits to raise its damage for this board, or upgrade its number for the whole run. Pick + to fit a module for free. Choose a filled socket to swap or remove it.",
 		"03  DEFEND  ·  Your recent answers shape the route before battle. During the wave, use reserve seeds to add towers. Wrong numbers are allowed, but add corruption: later enemies have more health, and those towers disappear after the wave.",
-		"04  LOOT  ·  Fragments open chests. Modules return to your inventory each round. Boosts work once. Camp lets you spend credits on run upgrades or try an optional Lucky Spin. You can also keep everything and play on."
+		"04  REWARDS  ·  X opens selected chests with fragments. Y shows modules. Pin one for Quick Tray. Boosts work once. Camp sells run upgrades. Lucky Swap trades a spare for 10 credits, once per wave."
 	]:
 		var l := label(text,17,WHITE)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2583,7 +2596,7 @@ Controller: press L3, use the right stick, R3 to reset, B to finish."),15,MUTED)
 	box.add_child(label("CONTROLLER",12,MINT))
 	var input_label := label(ControllerBindings.help_text(controller.bindings),15,MUTED)
 	box.add_child(input_label)
-	box.add_child(label(_controller_hint("A opens Quick Tray in Prepare and Battle. Left / right choose a module. A fits it. Y upgrades. X undoes. Use the stick or LB / RB to switch towers. Up selects fitted modules. Down opens Details for swaps and targeting. B goes back. In battle, LT + A opens reserve seeds.\nX opens Modules. With a tower selected, mark several modules with A and install them with Y. You can also drag a module onto a tower or socket. Start opens Modules, Chests and Camp."),15,MUTED))
+	box.add_child(label(_controller_hint("A opens Quick Tray in Prepare and Battle. Left / right choose a module. A fits it. Y upgrades. X undoes. Use the stick or LB / RB to switch towers. Up selects fitted modules. Down opens Details for swaps and targeting. B goes back. In battle, LT + A opens reserve seeds.\nX opens Modules. View shows the 3×3 grid. With a tower selected, mark several modules with A and install them with Y. You can also drag a module onto a tower or socket. Start opens Modules, Chests and Camp."),15,MUTED))
 	_add_preference_buttons(box)
 	var speed := button("Battle speed: %dx" % int(game_speed),_cycle_speed)
 	speed.pressed.connect(func(): speed.text = "Battle speed: %dx" % int(game_speed))
@@ -2612,7 +2625,81 @@ func _add_preference_buttons(box: VBoxContainer) -> void:
 	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(auto_note)
 
+func _rewards_active() -> bool:
+	return menu_open and is_instance_valid(reward_hub) and overlay == reward_hub and not reward_hub.is_queued_for_deletion()
+
+func _replay_rewards() -> bool:
+	return false
+
+func _reward_play() -> void:
+	_play_next_round()
+
+func _reward_options() -> void:
+	_round_options()
+
+func _reward_changed(result: Dictionary) -> void:
+	if not result.ok: return
+	if not _save() and _rewards_active(): reward_hub.save_warning = true
+	_refresh()
+
+func _show_module_grid() -> void:
+	if menu_open or not dock.is_open() or dock.current_panel != "bag" or run.phase not in ["solve","prep","battle"]: return
+	if dock.controller_context_active() or get_viewport().gui_is_dragging(): return
+	# Keep the fitting drawer mounted underneath. Going back preserves the
+	# selected copies, scroll position and selected tower without rearming.
+	_release_ui_focus()
+	_cancel_camera_controls()
+	_mount_rewards(1,true)
+
+func _grid_done(to_board: bool) -> void:
+	if to_board: dock.close_panel()
+	else: dock.refresh(false)
+	_dismiss_menu()
+
+func _show_rewards(tab: int = 0) -> void:
+	if run.phase != "loot": return
+	cleanup_fast = false
+	manual_pause = false
+	_close_controller_numbers()
+	_cancel_camera_controls()
+	if seed_pointer != null: seed_pointer.cancel()
+	if board_input != null: board_input.cancel_pointer()
+	if dock.is_open(): dock.close_panel()
+	if is_instance_valid(overlay): overlay.queue_free()
+	_release_ui_focus()
+	if not _replay_rewards():
+		puzzle_choice = run.puzzle_difficulty
+		combat_choice = run.combat_difficulty
+	_mount_rewards(tab,false)
+
+func _mount_rewards(tab: int, in_round: bool) -> void:
+	menu_open = true
+	reward_hub = RewardHub.new()
+	reward_hub.in_round = in_round
+	overlay = reward_hub
+	reward_hub.z_index = 20
+	reward_hub.reduced_motion = reduced_motion
+	reward_hub.save_warning = save_failed or achievement_save_failed
+	for key in ["A","B","X","Y","LB","RB","LT","Start"]: reward_hub.hints[key] = _controller_hint(key)
+	ui.add_child(reward_hub)
+	reward_hub.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	reward_hub.setup(run,not in_round and _replay_rewards(),_auto_rewards,tab)
+	_auto_rewards.clear()
+	if in_round:
+		reward_hub.play.connect(_grid_done.bind(true))
+		reward_hub.options.connect(_grid_done.bind(false))
+	else:
+		reward_hub.play.connect(_reward_play)
+		reward_hub.options.connect(_reward_options)
+	reward_hub.changed.connect(_reward_changed)
+	reward_hub.tick.connect(sound.click)
+	_refresh()
+
 func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> void:
+	if return_to_adjust: _round_options(reward,true)
+	else: _show_rewards()
+
+func _round_options(reward: String = "", return_to_adjust: bool = false) -> void:
 	puzzle_choice = run.puzzle_difficulty
 	combat_choice = run.combat_difficulty
 	var box := _modal(620,606 if run.wild_tier() else 550)
@@ -2639,8 +2726,8 @@ func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> vo
 	var options := HBoxContainer.new()
 	options.add_theme_constant_override("separation",8)
 	box.add_child(options)
-	for entry in [["Chests  ·  %d ready" % int(run.chest_open_plan().count), "loot"],["Camp  ·  Upgrades","camp"]]:
-		var action := button(entry[0],_open_management.bind(entry[1]))
+	for entry in [["Rewards  ·  %d ready" % int(run.chest_open_plan().count), _show_rewards],["Camp  ·  Upgrades",_open_management.bind("camp")]]:
+		var action := button(entry[0],entry[1])
 		action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		options.add_child(action)
 	if run.mode == "campaign":
@@ -2793,6 +2880,10 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and not event.pressed: _camera_keys.erase(event.keycode)
+	if _rewards_active() and event is InputEventKey and not (event.alt_pressed or event.ctrl_pressed or event.meta_pressed):
+		get_viewport().set_input_as_handled()
+		reward_hub.handle_key(event)
+		return
 	if event is InputEventKey and event.pressed and dock.tray_active() and not menu_open:
 		var moves := {KEY_LEFT:Vector2i.LEFT,KEY_RIGHT:Vector2i.RIGHT,KEY_UP:Vector2i.UP,KEY_DOWN:Vector2i.DOWN}
 		var actions := {KEY_ENTER:"confirm",KEY_KP_ENTER:"confirm",KEY_SPACE:"confirm",KEY_X:"gear",KEY_Y:"advance",KEY_Q:"previous",KEY_E:"next",KEY_ESCAPE:"cancel"}
@@ -2867,6 +2958,9 @@ func _controller_pointer_button(source: String, pressed: bool) -> void:
 	controller_cursor.set_button(source,pressed)
 
 func _controller_pointer_precision(pressed: bool) -> void:
+	if pressed and _rewards_active() and reward_hub.page == 1:
+		reward_hub.act("lt")
+		return
 	if not camera_mode: controller_cursor.set_precision(pressed)
 
 func _controller_pointer_reset() -> void:
@@ -2923,6 +3017,9 @@ func _controller_buttons(scope: Control) -> Array[Control]:
 	return buttons
 
 func _controller_navigate(direction: Vector2i) -> void:
+	if _rewards_active():
+		reward_hub.navigate(direction)
+		return
 	if dock.tray_active() and get_viewport().gui_is_dragging(): return
 	if camera_mode: return
 	if _controller_number_cell >= 0:
@@ -2985,6 +3082,9 @@ func _controller_confirm_ui() -> void:
 		focused.pressed.emit()
 
 func _controller_action(action: String) -> void:
+	if _rewards_active():
+		reward_hub.act(RewardHub.BUTTONS.get(action,""))
+		return
 	if dock.tray_active() and get_viewport().gui_is_dragging() and action != "pause": return
 	if tower_aim._stick_active:
 		# Aiming is a preview. Resolve it before any purchase can be made.
@@ -3063,6 +3163,9 @@ func _controller_action(action: String) -> void:
 			_refresh()
 		return
 	if action == "help":
+		if dock.is_open() and dock.current_panel == "bag" and not menu_open and not dock.controller_context_active() and run.phase in ["solve","prep","battle"]:
+			_show_module_grid()
+			return
 		_help()
 		return
 	if menu_open:

@@ -59,7 +59,7 @@ def definitions() -> list[dict]:
             "flags": ["--capture-karen"] + (["--portrait"] if layout == "portrait" else []),
             "expected_marker": "FAILURES=0",
             "captures": [{"path": f"build/karen-checks/{layout}-{stage}.png", "size": size}
-                         for stage in ["tower", "gear-batch", "gear-filters", "camp-slots"]],
+                         for stage in ["tower", "gear-batch", "gear-filters", "camp-upgrades"]],
         })
     for renderer in ["native", "canvas"]:
         jobs.append({

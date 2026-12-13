@@ -6,7 +6,9 @@ The builder stages a temporary Godot project with the **Sudoku Defense Demo** us
 
 Upload `release/demo/Sudoku-Defense-Demo-Depot-5670271.zip` to depot **5670271** under demo App ID **5670270**. The root launch paths are `SudokuDefenseDemo.exe` (Windows) and `sudoku-defense-demo.x86_64` (Linux). Platform-specific ZIPs are alongside the combined depot.
 
-## Private Quick Tray playtest
+## Private Rewards playtest · 0.5.2
+
+Read the [Rewards controls and test sequence](../../docs/REWARDS_PRIVATE_052.md) for the victory screen, module grid, Quick Tray pins and Lucky Swap.
 
 See the [Quick Tray controls and test sequence](../../docs/QUICK_TRAY_PRIVATE_051.md). From Prepare on Play 15, use **A → A → RB → A** to fit Frost on two towers. **X** undoes a tray edit. **B** closes the tray before launch.
 
@@ -20,5 +22,5 @@ The private title displays the game version and uses a **Sudoku Defense Bloom Pr
 - Use the D-pad and **A** to select Hard Siege rounds 1, 5, 10, 15, 20, 25, 35, 45 or 50. Select **Solve** to play Medium Sudoku untimed from the beginning, or choose 7, 18 or a complete 45-tower board. Press **Y** to play directly from the selector. Every trial ends after one wave.
 - Trials use seed 2046 and a reproducible set of supplies. Prepared boss encounters include upgraded towers and a fitted module set. Later test rounds start with example campaign progression. The same target cells and equipment apply at each tower count within a round. When a cell is blank the nearest planted tower takes its place. On a manual Solve board, the modules start unequipped.
 - **Retry defense** restores the board, modules, credits and Bloom choice at launch. **Fresh board** and **Guided wave** play the ordinary single-wave demo.
-- After a trial victory, press **Up** from Retry to see **Chests** and **Camp**. Fragments open chests. Choose the new module, select a tower and fit it. Camp sells run upgrades with credits. Its optional **Lucky Spin** page opens for free and each paid spin costs 10 credits.
-- Close the panel with **B** to return to results. **Rematch with rewards** restores the same board in Prepare with the updated loadout, unspent currency, unopened chests and run upgrades. Battle-only reserve placements reset and their modules return to inventory. **Retry with original kit** restores the previous launch unchanged. Neither option advances the campaign or writes a save.
+- A trial victory goes straight to Rewards. Press **X** to open the selected chests, **Y** to see Modules, or **A** to rematch immediately. The D-pad selects a chest or reward. Press Down to return to the main action. **LB / RB** change tabs. **Start** opens Camp and retry options.
+- **Rematch** restores the same board in Prepare with updated gear and earnings. **Retry with original kit** restores the previous launch unchanged. Neither option advances the campaign or writes a save.

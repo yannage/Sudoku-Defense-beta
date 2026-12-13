@@ -6,7 +6,7 @@ const History = preload("res://scripts/tray_history.gd")
 const Loot = preload("res://scripts/loot.gd")
 const Preview = preload("res://scripts/module_preview.gd")
 const KINDS = ["rapid","frost","blast","range","electric","power","venom","gravity","nova"]
-const NAMES = {"rapid":"Speed","frost":"Frost","blast":"Blast","range":"Range","electric":"Chain","power":"Power","venom":"Venom","gravity":"Pull","nova":"Nova"}
+const NAMES = Loot.EFFECT_NAMES
 const MINT := Color("7df6c6")
 const TEXT := Color("fff8eb")
 const MUTED := Color("b7c5da")
@@ -124,6 +124,7 @@ func ready_for_edit() -> bool:
 	return visible and dock.tray_active() and cell == dock.selected_cell and run.phase == _phase and is_same(_tower,run.towers.get(cell)) and (not dock.focus_allowed.is_valid() or dock.focus_allowed.call())
 
 func enter(target: int) -> void:
+	var opening := not visible
 	_phase = run.phase
 	cell = target
 	_tower = run.towers[target]
@@ -131,6 +132,11 @@ func enter(target: int) -> void:
 	_time = 0
 	show()
 	refresh()
+	if opening and NAMES.has(run.pinned_kind):
+		if selected_kind == run.pinned_kind:
+			notify("Pinned · " + NAMES[selected_kind])
+		else:
+			notify("All %s copies fitted" % NAMES[run.pinned_kind])
 
 func leave() -> void:
 	_history.clear()
@@ -154,6 +160,11 @@ func refresh() -> void:
 		_stacks[item.kind].append(item)
 	for group: Array in _stacks.values():
 		group.sort_custom(func(a,b): return a.power > b.power if a.power != b.power else int(a.id) < int(b.id))
+	# Prefer a pin on open. Never override a deliberate change of selection
+	# when the player switches towers or undoes an edit.
+	if _order.is_empty() and _stacks.has(run.pinned_kind):
+		selected_kind = run.pinned_kind
+		_order.append(selected_kind)
 	# Keep empty cards in place until the player closes the tray. A double
 	# tap can never consume the next kind that happens to slide into view.
 	for kind: String in KINDS:
@@ -175,14 +186,14 @@ func _sync() -> void:
 		slot.disabled = i >= used
 		var out: Dictionary = {} if slot.disabled else _tower.attachments[i]
 		slot.set_meta("item_id",str(out.get("id","")))
-		slot.tooltip_text = "" if slot.disabled else "Return %s to Modules" % out.name
+		slot.tooltip_text = "" if slot.disabled else "Return %s to Modules" % NAMES[out.kind]
 		slot.accessibility_name = "Empty" if slot.disabled else slot.tooltip_text
 		var card: TrayCard = modules[i]
 		card.visible = _start+i < _order.size()
 		card.item = _first(_order[_start+i]) if card.visible else {}
 		card.set_meta("item_id",str(card.item.get("id","")))
-		card.tooltip_text = "" if card.item.is_empty() else "%s · %s\n%s" % [card.item.name,str(card.item.rarity).capitalize(),Loot.description(card.item)]
-		card.accessibility_name = "None left" if card.item.is_empty() else "Fit " + str(card.item.name)
+		card.tooltip_text = "" if card.item.is_empty() else "%s · %s\n%s" % [NAMES[card.item.kind],str(card.item.rarity).capitalize(),Loot.description(card.item)]
+		card.accessibility_name = "None left" if card.item.is_empty() else "Fit " + NAMES[card.item.kind]
 	undo_button.visible = _history.can_undo(run)
 	upgrade.disabled = run.credits < run.upgrade_cost(cell)
 	details.tooltip_text = "Targeting, swaps and number upgrades"
@@ -439,7 +450,8 @@ func _draw() -> void:
 	_small(details,"↓   Details")
 	_small(back,_hints.B+"   Back")
 	if _time > 0:
-		var message_width := minf(435, w-50) if _portrait else 455.0
+		var max_width := minf(435, w-50) if _portrait else 455.0
+		var message_width := clampf(_heading.get_string_size(_message,HORIZONTAL_ALIGNMENT_LEFT,-1,19).x + 56,190,max_width)
 		var r := Rect2(mid-message_width*.5,100 if _portrait else y-67,message_width,45)
 		var tone := GOLD if _warning else MINT
 		_box(r,Color("071b25f8"),tone,22)
@@ -527,6 +539,13 @@ func _card(i: int) -> void:
 	var num := Rect2(r.end.x-40,r.position.y+6,33,21)
 	_box(num,Color("071621"),Color.TRANSPARENT,6,0)
 	_text("×%d" % _stacks.get(kind,[]).size(),num,14)
+	if kind == run.pinned_kind:
+		# A small mint pin beside the rarity pips remains visible even when
+		# navigating to a different effect or after fitting the last copy.
+		var head := Vector2(r.end.x-49, r.position.y+14)
+		draw_circle(head,5,MINT)
+		draw_line(head,head+Vector2(0,10),MINT,2.0)
+		draw_circle(head,1.8,INK)
 	if available:
 		var tier := Loot.rarity_index(item.rarity)
 		for k in tier+1:

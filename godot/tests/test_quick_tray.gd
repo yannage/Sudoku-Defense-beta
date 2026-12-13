@@ -56,8 +56,52 @@ func drag(from: Vector2, to: Vector2) -> void:
 	send_pointer(e)
 	await frames(6)
 
+func pinned_stack() -> void:
+	group = "Next board pin"
+	await fixture([32,39],0)
+	await frames(52)
+	var r = scene.run
+	var t = scene.dock.tray
+	for kind in ["rapid","frost","blast","range","electric","power","venom","gravity"]: add_item(kind)
+	var weak := add_item("nova")
+	var strong := Loot.make_item(r.rng,"rare",14,r._id(),"nova")
+	r.items.append(strong)
+	var ids := all_module_ids()
+	var credits: int = r.credits
+	check(r.set_pinned_kind("nova").ok,"Pin a second-page effect")
+	await press(JOY_BUTTON_A)
+	check(t.selected_kind=="nova" and t._order[0]=="nova" and t._start==0 and t._order.size()==9,"Pinned stack opens first without duplicating the category")
+	check(t.modules[0].item.id==strong.id and t._prompt()[0]=="Fit Nova" and t.modules[0].tooltip_text.begins_with("Nova · Rare"),"The first card previews the strongest copy by its common effect name")
+	check(t._message=="Pinned · Nova" and r.towers[32].attachments.is_empty() and ids==inventory_ids(),"Pinning never spends or fits")
+	await press(JOY_BUTTON_DPAD_RIGHT)
+	await press(JOY_BUTTON_RIGHT_SHOULDER)
+	check(t.cell==39 and t.selected_kind=="rapid","Retargeting keeps a deliberate choice over the pin")
+	await press(JOY_BUTTON_B)
+	await press(JOY_BUTTON_A)
+	check(t.cell==39 and t.selected_kind=="nova","Reopening respects the pin")
+	await press(JOY_BUTTON_A)
+	check(r.towers[39].attachments[0].id==strong.id and t.modules[0].item.id==weak.id,"One press fits the strongest and exposes the next copy")
+	await press(JOY_BUTTON_RIGHT_SHOULDER)
+	await press(JOY_BUTTON_A)
+	await press(JOY_BUTTON_A)
+	check(t.selected_kind=="nova" and t.modules[0].item.is_empty() and r.towers[32].attachments.size()==1 and r.towers[32].attachments[0].id==weak.id,"Depletion leaves the pin in place without spending the next kind")
+	await press(JOY_BUTTON_B)
+	await press(JOY_BUTTON_A)
+	check(t.selected_kind=="frost" and t._message.contains("copies fitted") and r.pinned_kind=="nova","No spare on reopen falls back visibly and retains the future pin")
+	await press(JOY_BUTTON_DPAD_UP)
+	await press(JOY_BUTTON_A)
+	await press(JOY_BUTTON_B)
+	await press(JOY_BUTTON_A)
+	check(t.selected_kind=="nova" and t.modules[0].item.id==weak.id and ids==all_module_ids() and credits==r.credits,"Returning a copy restores pin priority with ownership and credits intact")
+	await press(JOY_BUTTON_B)
+	check(r.set_pinned_kind("").ok,"Clear pin")
+	await press(JOY_BUTTON_A)
+	check(t.selected_kind=="frost" and t._order[0]=="rapid","Clearing restores the original order and default")
+	await press(JOY_BUTTON_B)
+
 func exercise() -> void:
 	root.size = Vector2i(1280,800)
+	await pinned_stack()
 	group = "One press per fit"
 	await fixture([32,39,40,43],0)
 	await frames(52)

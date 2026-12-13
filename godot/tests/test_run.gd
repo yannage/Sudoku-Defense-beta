@@ -14,7 +14,7 @@ func _initialize() -> void:
 	_test_equipment()
 	_test_save()
 	_test_saved_puzzle_guards()
-	_test_slots()
+	_test_rewards()
 	_test_combat()
 	_test_combat_speed()
 	_test_progression()
@@ -214,27 +214,19 @@ func _test_saved_puzzle_guards() -> void:
 	damaged.state.health = 0.0
 	_check(loaded.load_data(damaged),"Lost games retain their emergency towers for the result view")
 
-func _test_slots() -> void:
-	var total_units: int = 0
-	var weighted: int = 0
-	for row in Loot.SLOT_TABLE:
-		total_units += row.units
-		weighted += row.units*row.credits
-		_check(row.credits>=10 or row.gear,"All losing outcomes include gear")
-	_check(total_units==1000 and weighted==9500,"Slots advertise exact 95% credits return")
+func _test_rewards() -> void:
 	var run = _game(43)
 	run.phase = "loot"
-	run.credits = 10000
-	var gear_count: int = 0
-	var cash_count: int = 0
-	for i in range(1000):
-		var before: int = run.credits
-		var result: Dictionary = run.spin_slots()
-		_check(result.ok and run.credits==before-10+result.credits,"Slot settles stake and payout once")
-		if result.reward.item != null: gear_count += 1
-		if result.credits>=10: cash_count += 1
-	_check(gear_count>350 and gear_count<550,"Seeded sample delivers expected gear frequency")
-	_check(cash_count>450 and cash_count<650,"Seeded sample frequent stake recovery")
+	run.credits = 10
+	var spare := Loot.make_item(run.rng,"rare",1,run._id(),"rapid")
+	run.items.append(spare)
+	var before: Dictionary = run.save_data()
+	var preview: Dictionary = run.lucky_swap_preview()
+	_check(preview.ok and preview.offers.size() == 2 and run.save_data() == before,"Swap previews two offers without cost")
+	var result: Dictionary = run.lucky_swap(preview.source.id,preview.offers[0].kind)
+	_check(result.ok and run.credits == 0 and run.items.size() == 5,"Swap replaces exactly one item for ten credits")
+	_check(result.item.power == preview.source.power and result.item.rarity == preview.source.rarity,"Swap preserves the original roll")
+	_check(run.lucky_swap_preview().used,"Only one exchange per wave")
 	var chest: Dictionary = run._add_chest("rare")
 	var count: int = run.items.size()
 	_check(not run.open_chest(chest.id).ok,"Fragments required to open cache")

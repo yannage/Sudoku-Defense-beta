@@ -1,6 +1,10 @@
 # Sudoku Defense
 
-## Current development and Steam status — 2026-11-09
+## Private demo development · 0.5.2
+
+Work from `dev/bloom-siege-044` and the Godot project. See the [Rewards playtest guide](docs/REWARDS_PRIVATE_052.md) for controls, verification and the private demo target. Check Steamworks for current branch assignments.
+
+## Historical development and Steam status — 2026-11-09
 
 Continue development from `integration/karen-on-0.3.26`. The latest game source
 is **0.3.27-dev**, commit `822fdcd61dc59f89c6f342096243e23bad94032e`.

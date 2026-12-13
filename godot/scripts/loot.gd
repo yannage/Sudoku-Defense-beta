@@ -8,20 +8,14 @@ const FRAGMENT_COSTS: Array[int] = [5, 7, 10, 14, 20]
 const ATTACHMENTS: Array[String] = ["rapid", "electric", "frost", "blast", "venom", "range", "power", "gravity", "nova"]
 const NAMES: Dictionary = {"rapid":"Tempo Petal", "electric":"Livewire Crown", "frost":"Rime Bud", "blast":"Cinder Pod", "venom":"Spore Injector", "range":"Horizon Tendril", "power":"Heartwood Reactor", "gravity":"Anchor Root", "nova":"Sunburst Corolla", "overclock":"Rushbloom Capsule", "overcharge":"Solar Sap Ampoule", "freeze":"Winterwake Flask", "repair":"Coremend Nectar"}
 const KIND_COLORS: Dictionary = {"rapid":"6de8ff", "electric":"c6a0ff", "frost":"a4c7ff", "blast":"ffae68", "venom":"9be878", "range":"ffe188", "power":"fb86c3", "gravity":"bb9bff", "nova":"ff7289", "overclock":"6de8ff", "overcharge":"ffe188", "freeze":"a4c7ff", "repair":"91e8a6"}
-const SLOT_COST: int = 10
-# Fixed odds. Returns below the stake always include useful permanent equipment.
-const SLOT_TABLE: Array[Dictionary] = [
-	{"id":"salvage", "units":250, "credits":0, "gear":true, "chest":"", "label":"Common module"},
-	{"id":"recovery", "units":200, "credits":5, "gear":true, "chest":"", "label":"5 credits + common module"},
-	{"id":"refund", "units":250, "credits":10, "gear":false, "chest":"", "label":"10 credits"},
-	{"id":"double", "units":200, "credits":20, "gear":false, "chest":"", "label":"20 credits"},
-	{"id":"triple", "units":50, "credits":30, "gear":false, "chest":"", "label":"30 credits"},
-	{"id":"chest-common", "units":20, "credits":10, "gear":false, "chest":"common", "label":"Common chest + 10 credits"},
-	{"id":"chest-uncommon", "units":15, "credits":10, "gear":false, "chest":"uncommon", "label":"Uncommon chest + 10 credits"},
-	{"id":"chest-rare", "units":10, "credits":10, "gear":false, "chest":"rare", "label":"Rare chest + 10 credits"},
-	{"id":"chest-epic", "units":4, "credits":10, "gear":false, "chest":"epic", "label":"Epic chest + 10 credits"},
-	{"id":"chest-legendary", "units":1, "credits":10, "gear":false, "chest":"legendary", "label":"Legendary chest + 10 credits"},
-]
+# The same effect fits the same grid slot throughout the run. Keep flavor
+# names on individual items for old saves, but use short names in the UI.
+const EFFECT_NAMES := {
+	"rapid":"Speed", "frost":"Frost", "blast":"Blast", "range":"Range",
+	"electric":"Chain", "power":"Power", "venom":"Venom", "gravity":"Pull", "nova":"Nova",
+	"overclock":"Overclock", "overcharge":"Overcharge", "freeze":"Slow field", "repair":"Repair"
+}
+const SWAP_COST := 10
 
 static func rarity_index(rarity: String) -> int:
 	return maxi(0, RARITIES.find(rarity))
@@ -52,6 +46,13 @@ static func make_item(rng: RandomNumberGenerator, rarity: String, round_no: int,
 			kind = ATTACHMENTS[rng.randi_range(0, ATTACHMENTS.size() - 1)]
 	var is_attachment: bool = ATTACHMENTS.has(kind)
 	var power: float = snappedf(MULTIPLIERS[tier] * rng.randf_range(0.90, 1.10) * (1.0 + 0.006 * (clampi(round_no, 1, 50) - 1)), 0.01) if is_attachment else 1.0
+	return fixed_item(item_id,kind,rarity,power)
+
+# Used by both chest drops and trades. Changing the effect never re-rolls a
+# module's quality or advances the generator used for combat and chest drops.
+static func fixed_item(item_id: int, kind: String, rarity: String, power: float) -> Dictionary:
+	var tier := rarity_index(rarity)
+	var is_attachment := ATTACHMENTS.has(kind)
 	var prefixes: Array[String] = ["Workshop", "Verdant", "Moonforged", "Astral", "Last Sunrise"]
 	var name_text: String = str(NAMES.get(kind, kind))
 	if is_attachment:
@@ -78,14 +79,15 @@ static func description(item: Dictionary) -> String:
 		"repair": return "Restores up to 10 core health. Use at any point during a run."
 	return "Unknown equipment."
 
-static func roll_slots(rng: RandomNumberGenerator) -> Dictionary:
-	var draw: int = rng.randi_range(0, 999)
-	var total: int = 0
-	for row in SLOT_TABLE:
-		total += int(row.units)
-		if draw < total:
-			var result: Dictionary = row.duplicate(true)
-			var symbol: String = "gear" if bool(row.gear) else ("chest-" + str(row.chest) if not str(row.chest).is_empty() else "credit")
-			result.reels = [symbol, symbol, symbol]
-			return result
-	return SLOT_TABLE[0].duplicate(true)
+# Pick from the same shuffled order for the whole wave. Opening a new chest
+# can change which copy is spare, but cannot be used to reroll the two offers.
+static func swap_offers(wave_seed: int, source: Dictionary, item_id: int) -> Array[Dictionary]:
+	var picker := RandomNumberGenerator.new()
+	picker.seed = wave_seed
+	var pool := ATTACHMENTS.duplicate()
+	var offers: Array[Dictionary] = []
+	while offers.size() < 2:
+		var kind: String = pool.pop_at(picker.randi_range(0,pool.size() - 1))
+		if kind != source.kind:
+			offers.append(fixed_item(item_id,kind,source.rarity,source.power))
+	return offers
