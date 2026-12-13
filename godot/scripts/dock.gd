@@ -1,6 +1,8 @@
 class_name DefenseDock
 extends Control
 
+const CampArt = preload("res://scripts/camp_art.gd")
+const ModulePreview = preload("res://scripts/module_preview.gd")
 const GearPlan = preload("res://scripts/gear_plan.gd")
 const StrategyFeedback = preload("res://scripts/strategy_feedback.gd")
 
@@ -47,6 +49,7 @@ var _slot_result: Dictionary = {}
 var _show_odds: bool = false
 var _reveal_animated: bool = false
 var _slot_animated: bool = false
+var _camp_spin_open := false
 var _shell: PanelContainer
 var _body: VBoxContainer
 var _scroll: ScrollContainer
@@ -71,6 +74,9 @@ var controller_context_phase := ""
 var _controller_focus_id := ""
 var _controller_tower: Dictionary = {}
 var _controller_picker_count := -1
+var _picker_original_id := ""
+var _picker_origin := "tower"
+var _comparison: Label
 var _loadout_key := ""
 var _loadout_page := 0
 var _confirm_replace := false
@@ -96,6 +102,7 @@ func cancel_controller_context(refresh_ui: bool = false) -> void:
 	_controller_focus_id = ""
 	_controller_tower = {}
 	_controller_picker_count = -1
+	_picker_original_id = ""
 	if is_instance_valid(_shell): _shell.set_meta("controller_module_picker",false)
 	if was_picker: current_panel = "tower"
 	if refresh_ui and _opened:
@@ -108,41 +115,55 @@ func _set_workshop_target(cell: int) -> void:
 	controller_context_phase = str(run.phase)
 	_controller_tower = run.towers[cell]
 	_controller_picker_count = -1
+	_picker_original_id = ""
 	_armed_id = ""
 
 func open_controller_workshop(cell: int, focus_slot: int = -1) -> void:
 	if not run._gear_phase() or not run.towers.has(cell): return
 	pointer_socket_picker = false
+	_picker_origin = "tower"
 	_set_workshop_target(cell)
 	var used: int = run.towers[cell].attachments.size()
 	var slot: int = focus_slot if focus_slot >= 0 and focus_slot < 5 else used
-	_controller_focus_id = "slot:%d" % slot if slot < 5 else "close"
+	_controller_focus_id = "slot:%d" % mini(slot,4)
 	open_panel("tower",cell,true)
 
 func _open_socket_picker(cell: int, slot: int) -> void:
 	if not run._gear_phase() or not run.towers.has(cell): return
 	if not controller_context_active():
+		_picker_origin = current_panel
 		_set_workshop_target(cell)
 		pointer_socket_picker = true
 	open_controller_picker(slot)
 
 func open_controller_picker(slot: int) -> void:
 	if not validate_controller_context(): return
-	var used: int = run.towers[controller_workshop_cell].attachments.size()
-	if slot < used or slot >= 5: return
+	var fitted: Array = run.towers[controller_workshop_cell].attachments
+	if slot < 0 or slot >= 5: return
 	controller_picker_slot = slot
-	_controller_picker_count = used
+	_controller_picker_count = fitted.size()
+	_picker_original_id = str(fitted[slot].id) if slot < fitted.size() else ""
 	var available := _controller_modules()
-	_controller_focus_id = "item:" + str(available[0].id) if not available.is_empty() else "upgrade:back"
+	# Opening an occupied socket only inspects it. A second inadvertent A
+	# must never remove equipment or spend currency.
+	_controller_focus_id = "item:" + str(available[0].id) if _picker_original_id.is_empty() and not available.is_empty() else "upgrade:back"
 	open_panel("bag",controller_workshop_cell,true)
 
 func controller_back() -> bool:
+	if not _opened: return false
+	if current_panel == "camp" and _camp_back(): return true
+	if current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.opening and not _loot_table.reward.is_empty():
+		_loot_table.dismiss_reward()
+		return true
 	if not _loadout_key.is_empty():
 		if _confirm_replace: _show_plan(_loadout_key)
 		else: _hide_plan()
 		return true
 	if not validate_controller_context(): return false
-	if pointer_socket_picker: open_panel("tower",controller_workshop_cell)
+	if pointer_socket_picker:
+		var origin := controller_picker_slot
+		open_panel(_picker_origin,controller_workshop_cell)
+		_focus_id("slot:%d" % origin)
 	elif controller_picker_slot >= 0: open_controller_workshop(controller_workshop_cell,controller_picker_slot)
 	else: close_panel()
 	return true
@@ -162,31 +183,76 @@ func _controller_modules() -> Array[Dictionary]:
 	)
 	return result
 
+func _socket_still_current() -> bool:
+	if not validate_controller_context() or controller_picker_slot < 0: return false
+	var fitted: Array = run.towers[controller_workshop_cell].attachments
+	var current := str(fitted[controller_picker_slot].id) if controller_picker_slot < fitted.size() else ""
+	if fitted.size() != _controller_picker_count or current != _picker_original_id:
+		open_controller_workshop(controller_workshop_cell)
+		return false
+	return true
+
 func _choose_controller_module(item_id: String) -> void:
-	if not validate_controller_context() or controller_picker_slot < 0: return
+	if not _socket_still_current(): return
 	var cell := controller_workshop_cell
-	if run.towers[cell].attachments.size() != _controller_picker_count or _controller_picker_count >= 5:
-		open_controller_workshop(cell)
-		return
-	var result: Dictionary = run.equip_item(cell,item_id)
-	if result.ok:
-		result.message = "%s fitted to tower %d (R%d C%d)." % [Card.effect_name(result.item),run.towers[cell].number,cell / 9 + 1,cell % 9 + 1]
+	var slot := controller_picker_slot
+	var swap := not _picker_original_id.is_empty()
+	var by_pointer := pointer_socket_picker
+	var result: Dictionary
+	if swap: result = run.swap_attachment(cell,slot,item_id)
+	else:
+		result = run.equip_item(cell,item_id)
+		if result.ok:
+			result.message = "%s fitted to tower %d (R%d C%d)." % [Card.effect_name(result.item),run.towers[cell].number,cell / 9 + 1,cell % 9 + 1]
 	_message = str(result.get("message",""))
 	changed.emit(result)
 	if bool(result.get("ok",false)):
-		if pointer_socket_picker: open_panel("tower",cell)
+		if by_pointer: open_panel(_picker_origin,cell)
+		elif swap: open_controller_workshop(cell,slot)
 		else: controller_module_equipped.emit(cell)
 
+func _remove_socket_module() -> void:
+	if not _socket_still_current() or _picker_original_id.is_empty(): return
+	var cell := controller_workshop_cell
+	var by_pointer := pointer_socket_picker
+	var result: Dictionary = run.unequip_item(cell,controller_picker_slot)
+	changed.emit(result)
+	if not result.ok: return
+	if by_pointer: open_panel(_picker_origin,cell)
+	else: open_controller_workshop(cell)
+
+func _preview_socket_item(item: Dictionary) -> void:
+	if not is_instance_valid(_comparison) or not controller_context_active() or controller_picker_slot < 0: return
+	var lines := ModulePreview.compare(run,controller_workshop_cell,controller_picker_slot,item)
+	_comparison.text = "\n".join(lines) if not lines.is_empty() else "Choose a module to preview its effect."
+
 func _controller_picker_panel(content: VBoxContainer) -> void:
-	_note(content,"Fit a module to tower %d / R%d C%d" % [int(run.towers[controller_workshop_cell].number),controller_workshop_cell/9+1,controller_workshop_cell%9+1],MINT)
-	if controller_mode and not pointer_socket_picker:
-		_note(content,_hint("A fits a module. B returns to this tower. LB / RB choose another tower."))
-	var back := _button("Back to tower",controller_back,false,false,42,"upgrade:back")
-	content.add_child(back)
+	var cell := controller_workshop_cell
+	var swapping := not _picker_original_id.is_empty()
 	var available := _controller_modules()
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation",6)
+	content.add_child(actions)
+	var back := _button("Keep fitted" if swapping else ("Back to modules" if _picker_origin == "bag" else "Back to tower"),controller_back,false,false,40,"upgrade:back")
+	back.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions.add_child(back)
+	var fitted: Array = run.towers[cell].attachments
+	if swapping and controller_picker_slot < fitted.size():
+		var old: Dictionary = fitted[controller_picker_slot]
+		var remove := _button("Remove",_remove_socket_module,false,false,40,"upgrade:remove")
+		remove.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		actions.add_child(remove)
+		var inspect := func(): _comparison.text = "%s fitted\n%s" % [Card.effect_name(old),Card._short_stat(old)]
+		back.focus_entered.connect(inspect)
+		back.mouse_entered.connect(inspect)
+		remove.focus_entered.connect(_preview_socket_item.bind({}))
+		remove.mouse_entered.connect(_preview_socket_item.bind({}))
+		inspect.call()
 	if available.is_empty():
-		_note(content,"No modules available. Open earned chests to find more. Single-use boosts cannot fill a socket.",GOLD)
+		_note(content,"No spare modules. Open a chest to find more. Boosts are single-use items.",GOLD)
+		content.add_child(_button("Chests  ·  %d sealed" % run.chests.size(),open_panel.bind("loot",cell),false,false,40,"upgrade:chests"))
 		return
+	if not swapping: _preview_socket_item(available[0])
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -198,9 +264,11 @@ func _controller_picker_panel(content: VBoxContainer) -> void:
 		var card: Button = Card.new()
 		card.configure(item,false,controller_mode and not pointer_socket_picker,true,_recent_item_ids.has(id))
 		for text in card.find_children("*","Label",true,false):
-			if text.text == "A SELECT": text.text = _hint("A EQUIP")
-			elif text.text == "DRAG / TAP": text.text = "EQUIP"
-		card.pressed.connect(func(): _choose_controller_module(id))
+			if text.text == "A SELECT": text.text = _hint("A SWAP" if swapping else "A EQUIP")
+			elif text.text == "DRAG / TAP": text.text = "SWAP" if swapping else "EQUIP"
+		card.focus_entered.connect(_preview_socket_item.bind(item))
+		card.mouse_entered.connect(_preview_socket_item.bind(item))
+		card.pressed.connect(_choose_controller_module.bind(id))
 		grid.add_child(card)
 
 func set_reduced_motion(value: bool) -> void:
@@ -323,6 +391,7 @@ func _build_shell() -> void:
 
 func open_panel(kind: String, cell: int = -1, preserve_controller_context: bool = false) -> void:
 	if not preserve_controller_context: cancel_controller_context()
+	_camp_reset()
 	current_panel = kind
 	_loadout_key = ""
 	_confirm_replace = false
@@ -349,6 +418,7 @@ func _focus_current() -> void:
 			_scroll.ensure_control_visible.call_deferred(_focus_target)
 
 func close_panel(preserve_armed: bool = false) -> void:
+	_camp_reset()
 	_loadout_key = ""
 	_confirm_replace = false
 	cancel_controller_context()
@@ -396,6 +466,7 @@ func refresh(preserve_focus: bool = true) -> void:
 	var focus_owner: Control = get_viewport().gui_get_focus_owner()
 	var restore_focus: bool = preserve_focus and is_instance_valid(focus_owner) and _shell.is_ancestor_of(focus_owner)
 	var focus_id: String = str(focus_owner.get_meta("focus_id", "")) if restore_focus else ""
+	if current_panel == "loot" and focus_id == "buy:chest": restore_focus = false
 	var old_focus_index: int = _focusable_buttons().find(focus_owner) if restore_focus else -1
 	if is_instance_valid(_loot_table):
 		if _loot_table.get_parent() != self: _loot_table.reparent(self)
@@ -405,8 +476,12 @@ func refresh(preserve_focus: bool = true) -> void:
 		child.queue_free()
 	var top: HBoxContainer = HBoxContainer.new()
 	_body.add_child(top)
-	var names: Dictionary = {"tower":"TOWER WORKSHOP", "bag":"GEAR", "loot":"CHESTS", "camp":"BASE CAMP"}
-	var captions: Dictionary = {"tower":"BUILD YOUR FIREPOWER", "bag":"FIND YOUR NEXT UPGRADE", "loot":"SALVAGE RECOVERED", "camp":"BETWEEN SIEGES"}
+	var picking := controller_picker_slot >= 0 and controller_context_active()
+	var names: Dictionary = {"tower":"TOWER WORKSHOP", "bag":"MODULES", "loot":"CHESTS", "camp":"LUCKY SPIN" if _camp_spin_open else "CAMP"}
+	var captions := {"tower":"UPGRADE  /  FIT", "bag":"EQUIP  /  USE BOOSTS", "loot":"OPEN WITH FRAGMENTS", "camp":"OPTIONAL  /  10 CREDITS" if _camp_spin_open else "RUN UPGRADES"}
+	if picking:
+		names.bag = "FIT A MODULE" if _picker_original_id.is_empty() else "SWAP A MODULE"
+		captions.bag = "TOWER %d    /    R%d C%d" % [run.towers[selected_cell].number,selected_cell/9+1,selected_cell%9+1]
 	var heading := HBoxContainer.new()
 	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	heading.add_theme_constant_override("separation",8)
@@ -416,47 +491,59 @@ func refresh(preserve_focus: bool = true) -> void:
 	heading_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	heading_text.add_theme_constant_override("separation",3)
 	heading.add_child(heading_text)
-	heading_text.add_child(_label(str(captions.get(current_panel,"LOADOUT")),9,MINT))
+	heading_text.add_child(_label(str(captions.get(current_panel,"LOADOUT")),11,MINT))
 	var title: Label = _label(str(names.get(current_panel, "LOADOUT")), 17, TEXT)
 	title.clip_text = true
 	heading_text.add_child(title)
-	var close_button: Button = _button(_hint("B") if controller_mode else "X", close_panel, false, false, 34, "close")
+	var nested: bool = picking or _camp_spin_open or not _loadout_key.is_empty() or (current_panel == "loot" and is_instance_valid(_loot_table) and not _loot_table.reward.is_empty())
+	var close_button: Button = _button(_hint("B") if controller_mode else ("‹" if nested else "×"),func():
+		if not controller_back(): close_panel()
+	, false, false, 34, "close")
 	close_button.custom_minimum_size = Vector2(34, 34)
-	close_button.tooltip_text = _hint("Close panel · B / Escape")
+	close_button.tooltip_text = _hint("Back · B / Escape" if nested else "Close panel · B / Escape")
 	top.add_child(close_button)
 	_focus_target = close_button
 	var tabs: HBoxContainer = HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 4)
 	_body.add_child(tabs)
-	tabs.visible = current_panel != "loot"
+	tabs.visible = current_panel != "loot" and not picking and not _camp_spin_open
 	for tab in ["tower", "bag", "loot", "camp"]:
 		var tab_kind: String = str(tab)
-		var text_value: String = str({"tower":"Tower", "bag":"Gear", "loot":"Chests", "camp":"Camp"}[tab_kind])
+		var text_value: String = str({"tower":"Tower", "bag":"Modules", "loot":"Chests", "camp":"Camp"}[tab_kind])
 		var tab_button: Button = _button(text_value, func(): open_panel(tab_kind, selected_cell), tab_kind == current_panel, false, 32, "tab:" + tab_kind)
-		tab_button.add_theme_font_size_override("font_size", 11)
+		tab_button.add_theme_font_size_override("font_size", 13)
 		tab_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tab_button.custom_minimum_size.y = 38
-		_selection_style(tab_button,tab_kind == current_panel,26)
-		var tab_icon: Control = _navigation_icon(tab_kind,Vector2(20,20))
-		tab_button.add_child(tab_icon)
-		tab_icon.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
-		tab_icon.position = Vector2(4,-10)
-		tab_icon.size = Vector2(20,20)
+		_selection_style(tab_button,tab_kind == current_panel)
 		tabs.add_child(tab_button)
 		if tab_kind == current_panel and current_panel != "loot": _focus_target = tab_button
 	var bag_view := current_panel == "bag" and controller_picker_slot < 0
 	if bag_view and not _loadout_key.is_empty(): title.text = "LOADOUTS"
 	var money: HBoxContainer = HBoxContainer.new()
 	_body.add_child(money)
-	var credits: Label = _label("%d CREDITS" % int(run.credits), 13, GOLD)
-	credits.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	money.add_child(credits)
-	if bag_view and not _portrait:
-		# The main HUD still shows both currencies.
-		money.add_child(_plan_button())
+	if picking:
+		_comparison = _label("Choose a module to preview its effect.",14,MINT)
+		_comparison.name = "ModuleComparison"
+		_comparison.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_comparison.custom_minimum_size.y = 46
+		_comparison.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_comparison.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		money.add_child(_comparison)
+	elif bag_view:
+		var count: int = run.items.filter(func(it): return it.type == "attachment").size()
+		var inventory := _label("%d spare   ·   %d boost%s" % [count,run.items.size()-count,"" if run.items.size()-count == 1 else "s"],13,MINT)
+		inventory.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		money.add_child(inventory)
+		if not _portrait: money.add_child(_plan_button())
 	else:
-		money.add_child(_label("%d FRAGMENTS" % int(run.fragments), 12, Color("b6a4ed")))
-	if _portrait and current_panel != "loot":
+		var credits := _label("%d credits" % int(run.credits),15,GOLD)
+		credits.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		money.add_child(credits)
+		if current_panel == "loot":
+			money.add_child(_label("%d fragments" % int(run.fragments), 15, Color("cfbcff")))
+		elif current_panel == "camp":
+			money.add_child(_label("After the wave" if run.phase != "loot" else "Spend or save",13,MUTED))
+	if _portrait and current_panel != "loot" and not picking and not _camp_spin_open:
 		# Keep a whole module tile reachable below the board. The top HUD already
 		# shows resources; combine navigation and close into one touch-sized row.
 		heading.hide()
@@ -470,6 +557,7 @@ func refresh(preserve_focus: bool = true) -> void:
 		_body.add_child(note)
 	if current_panel == "loot":
 		_ensure_loot_table()
+		_loot_table.fallback_focus = close_button
 		_loot_table.reparent(_body)
 		_loot_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_loot_table.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -512,6 +600,8 @@ func refresh(preserve_focus: bool = true) -> void:
 	# tree. Reapply the viewport bounds after that pass so a transient minimum
 	# cannot leave the sheet stretched beyond the screen.
 	_apply_layout.call_deferred()
+	if not restore_focus and current_panel == "loot" and focus_id == "buy:chest":
+		_focus_current.call_deferred()
 	if restore_focus:
 		var focus_found: bool = false
 		if not focus_id.is_empty():
@@ -536,7 +626,7 @@ func refresh(preserve_focus: bool = true) -> void:
 				_focus_target = candidate
 				break
 	elif current_panel == "camp":
-		_focus_id("slot:spin")
+		_focus_id(_camp_initial_focus())
 	if not _controller_focus_id.is_empty():
 		for candidate in _focusable_buttons():
 			if str(candidate.get_meta("focus_id","")) == _controller_focus_id:
@@ -628,105 +718,152 @@ func _apply_touch_sizes(node: Node) -> void:
 
 func _tower_panel(content: VBoxContainer) -> void:
 	if not run.towers.has(selected_cell):
-		_note(content, "Select a tower on the board or the mini grid to inspect it.")
+		_note(content, "Choose one of your planted towers on the board or the grid below.")
 		_mini_grid(content)
 		return
-	var tower: Dictionary = run.towers[selected_cell]
+	content.add_theme_constant_override("separation",7)
+	# The first focus request can run while the scroll area is still shrinking
+	# around the new children. Restore the header once the real bounds are known.
+	var scroll_id := _scroll.get_instance_id()
+	get_tree().process_frame.connect(func():
+		if not _opened or not is_instance_valid(_scroll) or _scroll.get_instance_id() != scroll_id: return
+		var focused := get_viewport().gui_get_focus_owner()
+		if not is_instance_valid(focused) or not _scroll.is_ancestor_of(focused): return
+		var id := str(focused.get_meta("focus_id",""))
+		if id != "upgrade:tower" and not id.begins_with("slot:"): return
+		var bottom := focused.get_global_rect().end.y - _scroll.global_position.y + _scroll.scroll_vertical
+		if bottom <= _scroll.size.y: _scroll.scroll_vertical = 0
+	, CONNECT_ONE_SHOT)
+	var cell := selected_cell
+	var tower: Dictionary = run.towers[cell]
 	var number: int = int(tower.number)
-	var stats: Dictionary = run.tower_stats(selected_cell)
-	var hero := _panel(FAMILY_COLORS[number].darkened(0.6))
+	var stats: Dictionary = run.tower_stats(cell)
+	var attachments: Array = tower.attachments
+	var active: bool = run.phase in ["solve","prep","battle"]
+	var zone := GearPlan.coverage(run,cell,stats.range)
+	var preview: Dictionary = StrategyFeedback.upgrade(run,cell)
+	var hero := HBoxContainer.new()
+	hero.add_theme_constant_override("separation",9)
 	content.add_child(hero)
-	var title_row := HBoxContainer.new()
-	title_row.add_theme_constant_override("separation",10)
-	hero.add_child(title_row)
-	var icon: Control = _icon("power", FAMILY_COLORS[number], Vector2(48,56))
-	title_row.add_child(icon)
-	var title_box := VBoxContainer.new()
-	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_box.add_theme_constant_override("separation",4)
-	title_row.add_child(title_box)
-	title_box.add_child(_label("TOWER %d" % number,22,TEXT))
-	title_box.add_child(_label("LEVEL %d  /  R%d · C%d" % [int(stats.get("level",1)),selected_cell/9+1,selected_cell%9+1],11,FAMILY_COLORS[number]))
-	var stats_row: HBoxContainer = HBoxContainer.new()
-	stats_row.add_theme_constant_override("separation", 6)
-	content.add_child(stats_row)
-	_stat(stats_row, "DAMAGE", "%.0f" % float(stats.get("damage", 0)))
-	_stat(stats_row, "FIRE / SEC", "%.1f" % (1.0 / maxf(0.05, float(stats.get("interval", 1)))))
-	_stat(stats_row, "RANGE", "%.1f" % float(stats.get("range", 0)))
-	var attachments: Array = tower.get("attachments", [])
-	var zone := GearPlan.coverage(run, selected_cell, stats.range)
-	if run.phase != "solve": _coverage_strip(content, zone)
-	_section(content, "MODULE SOCKETS", "%d / 5 fitted" % attachments.size())
-	_socket_strip(content, selected_cell)
-	if attachments.size() == 5: _note(content, "Full. Select a fitted module to return it to Gear.")
-	elif not run.items.any(func(item): return item.type == "attachment"):
-		_note(content, "No spare modules. Open a chest or remove one from another tower.", GOLD)
+	var portrait := preload("res://scripts/tower_badge.gd").new()
+	portrait.configure(FAMILY_COLORS[number],tower)
+	hero.add_child(portrait)
+	var info := VBoxContainer.new()
+	info.add_theme_constant_override("separation",1)
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hero.add_child(info)
+	var header := HBoxContainer.new()
+	info.add_child(header)
+	var name_label := _label("Tower %d   ·   Lv %d" % [number,stats.level],17,FAMILY_COLORS[number])
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(name_label)
+	header.add_child(_label("R%d C%d" % [cell/9+1,cell%9+1],13,MUTED))
+	info.add_child(_label("%.2f shots/sec   ·   %.2f range" % [stats.attack_speed,stats.range],13,TEXT))
+	if controller_mode:
+		var guide := _label(_hint("LB / RB towers    Y upgrade" if active else "LB / RB towers"),13,MINT)
+		guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info.add_child(guide)
+	if run.phase != "solve": _coverage_strip(content,zone)
+	if active:
+		var cost: int = run.upgrade_cost(cell)
+		var upgrade := _button("Upgrade this tower   ·   %d credits\n%.1f → %.1f damage   ·   This board" % [cost,preview.before,preview.after],
+			func():
+				if cell != selected_cell or not is_same(tower,run.towers.get(cell)) or run.phase not in ["solve","prep","battle"]: return
+				if controller_workshop_cell >= 0 and not validate_controller_context(): return
+				_act("upgrade_tower",[cell])
+		,true,run.credits < cost,52,"upgrade:tower")
+		upgrade.tooltip_text = "Raise this tower by one level until the next board."
+		if upgrade.disabled:
+			upgrade.tooltip_text = "Need %d more credits." % (cost - int(run.credits))
+			upgrade.add_theme_color_override("font_disabled_color",MUTED)
+		content.add_child(upgrade)
 	else:
-		_quick_fit(content, selected_cell, zone)
-		_note(content, "Choose + for all modules. Select a fitted one to remove it.")
-	_section(content, "TARGET PRIORITY", "IN RANGE")
+		_note(content,"This wave is over. Tower levels reset on the next board.",GOLD)
+	_section(content,"MODULES","%d / 5 fitted" % attachments.size())
+	_socket_strip(content,cell)
+	if attachments.size() < 5 and run.items.any(func(item): return item.type == "attachment"):
+		_quick_fit(content,cell,zone)
+
 	var priority: String = str(tower.get("target_priority","first"))
+	var descriptions := {"first":"Closest to the exit","strongest":"Most health left","nearest":"Closest to this tower"}
+	_section(content,"TARGET",str(descriptions[priority]))
 	var target_row := HBoxContainer.new()
 	target_row.add_theme_constant_override("separation",4)
 	content.add_child(target_row)
-	var descriptions := {"first":"First: nearest the exit.","strongest":"Strongest: highest current health.","nearest":"Nearest: closest to this tower."}
 	for mode: String in ["first","strongest","nearest"]:
 		var target_mode: String = mode
-		var target_cell: int = selected_cell
-		var choice := _button(mode.capitalize(),func(): _act("set_target_priority",[target_cell,target_mode]),false,false,44,"target:"+mode)
+		var choice := _button(mode.capitalize(),func(): _act("set_target_priority",[cell,target_mode]),false,false,44,"target:"+mode)
 		choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		choice.tooltip_text = str(descriptions[mode])
 		choice.set_meta("selected_priority",priority == mode)
 		_selection_style(choice,priority == mode,6)
 		target_row.add_child(choice)
-	_note(content,"First = nearest exit\nStrongest = highest current HP\nNearest = closest to this tower")
-	var cost: int = int(run.upgrade_cost(selected_cell))
-	var cell: int = selected_cell
-	var upgrade_preview: Dictionary = StrategyFeedback.upgrade(run,cell)
-	_note(content,"Damage per hit: %.1f -> %.1f\nThis tower upgrade lasts for this board." % [float(upgrade_preview.before),float(upgrade_preview.after)],MINT)
-	content.add_child(_button("Upgrade this tower   ·   %d" % cost, func(): _act("upgrade_tower", [cell]), true, int(run.credits) < cost, 42, "upgrade:tower"))
+
+	var divider := ColorRect.new()
+	divider.custom_minimum_size.y = 2
+	divider.color = FAMILY_COLORS[number].darkened(0.55)
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(divider)
 	var family_cost: int = int(run.family_upgrade_cost(number))
-	var family_count: int = _family_tower_count(number)
-	_section(content, "NUMBER %d UPGRADE" % number, "LEVEL %d → %d" % [int(run.family_levels[number]), int(run.family_levels[number]) + 1])
-	var family_button: Button = _button("Upgrade all %ds · %d %s\n%d credits" % [number, family_count, "tower" if family_count == 1 else "towers", family_cost], func(): _act("upgrade_family", [number]), false, int(run.credits) < family_cost, 58, "upgrade:family")
-	family_button.tooltip_text = "Upgrades your %d towers numbered %d and every %d tower you plant later in this run. Fixed clues are not towers." % [family_count, number, number]
+	var family_count: int = preview.count
+	_section(content, "ALL %ds   /   THIS RUN" % number, "LV %d → %d" % [int(run.family_levels[number]), int(run.family_levels[number]) + 1])
+	var family_button := _button("Upgrade all %ds · %d %s\n%d credits   ·   +%.1f per volley" % [number, family_count, "tower" if family_count == 1 else "towers", family_cost, preview.total_gain], func(): _act("upgrade_family", [number]), false, int(run.credits) < family_cost or not (active or run.phase == "loot"), 54, "upgrade:family")
+	family_button.tooltip_text = "The damage gain combines the %d planted %ds on this board. Future %ds also gain a level this run." % [family_count, number, number]
 	family_button.mouse_entered.connect(func(): _preview_family(number, false, true))
 	family_button.mouse_exited.connect(func(): _preview_family(number, false, false))
 	family_button.focus_entered.connect(func(): _preview_family(number, true, true))
 	family_button.focus_exited.connect(func(): _preview_family(number, true, false))
 	content.add_child(family_button)
-	_note(content,"+%.1f combined damage per volley across %d current towers. Range and fire rate stay the same." % [float(upgrade_preview.total_gain),int(upgrade_preview.count)],MINT)
-	_note(content, "Highlighted: your %d towers. Future %ds get this upgrade too." % [number, number], FAMILY_COLORS[number])
+	_note(content,"Every %d you plant this run also starts one level higher." % number, FAMILY_COLORS[number])
 	_mini_grid(content)
 
 func _socket_strip(content: VBoxContainer, cell: int) -> void:
 	var tower: Dictionary = run.towers[cell]
-	var attachments: Array = tower.get("attachments", [])
+	var attachments: Array = tower.attachments
 	var strip := HBoxContainer.new()
 	strip.add_theme_constant_override("separation",5)
 	content.add_child(strip)
+	# A stable readout below the sockets doubles as the controller tooltip.
+	# Changing slot or crossing between mouse and pad never moves the next row.
+	var spare: bool = run.items.any(func(item): return item.type == "attachment")
+	var prompt := _hint("A   Choose a module") if controller_mode else "Choose a module or drag it here"
+	var hint := prompt + "\nFitting a module is free." if spare else "No spare modules\nOpen a chest or move a fitted module."
+	if attachments.size() == 5: hint = "All five slots are full\nChoose one to swap or remove."
+	var detail := _label(hint,13,MUTED)
+	detail.name = "SocketDetail"
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.custom_minimum_size.y = 37
+	content.add_child(detail)
+	var show_hint := func(button: Control):
+		var occupied: bool = is_instance_valid(button) and button.get_parent() == strip and button.has_meta("slot_summary")
+		detail.text = str(button.get_meta("slot_summary")) if occupied else hint
+		detail.add_theme_color_override("font_color",MINT if occupied else MUTED)
 	for i in range(5):
 		var slot: int = i
 		var filled: bool = slot < attachments.size()
 		var socket := TowerDropButton.new()
-		socket.custom_minimum_size = Vector2(45,64)
+		socket.custom_minimum_size = Vector2(45,50)
 		socket.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		socket.set_meta("focus_id","slot:" + str(slot))
 		socket.focus_mode = Control.FOCUS_ALL
 		socket.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		var tint: Color = Loot.rarity_color(str(attachments[slot].get("rarity","common"))) if filled else MINT if not _armed_id.is_empty() else LINE
 		for state in ["normal","hover","pressed","focus"]:
-			socket.add_theme_stylebox_override(state,_style(Color("122b35") if filled else Color("081923"),TEXT if state == "focus" else tint,6,2 if state == "focus" else 1,0))
+			var highlight: bool = state in ["hover","focus"]
+			var fill := Color("122b35") if filled else Color("081923")
+			if state == "hover": fill = Color("1d3d43")
+			if state == "focus": fill = Color.TRANSPARENT
+			socket.add_theme_stylebox_override(state,_style(fill,TEXT if highlight else tint,5,2 if highlight else 1,0))
 		if filled:
 			var module: Dictionary = attachments[slot]
 			var visual: Control = _icon(str(module.kind),Color(str(module.color)),Vector2.ZERO)
 			visual.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 			socket.add_child(visual)
-			socket.tooltip_text = Card.effect_name(module) + "\n" + Card._short_stat(module) + "\nSelect to remove · drag another module here to swap"
-			socket.pressed.connect(func():
-				if controller_context_active(): _controller_focus_id = "slot:%d" % (run.towers[cell].attachments.size()-1)
-				_act("unequip_item",[cell,slot])
-			)
+			var manage := _hint("A swap / remove") if controller_mode else "Swap / remove"
+			socket.set_meta("slot_summary",Card.effect_name(module) + "  ·  " + manage + "\n" + Card._short_stat(module))
+			socket.tooltip_text = Card.effect_name(module) + "\n" + Card._short_stat(module) + "\nSelect to swap or remove. Drag here to swap."
+			socket.pressed.connect(func(): _open_socket_picker(cell,slot))
 		else:
 			socket.text = "+"
 			socket.add_theme_font_size_override("font_size",22)
@@ -736,6 +873,9 @@ func _socket_strip(content: VBoxContainer, cell: int) -> void:
 				if not _armed_id.is_empty(): _act("equip_item",[cell,_armed_id])
 				else: _open_socket_picker(cell,slot)
 			)
+		socket.focus_entered.connect(func(): show_hint.call(socket))
+		socket.mouse_entered.connect(func(): show_hint.call(socket))
+		socket.mouse_exited.connect(func(): show_hint.call(get_viewport().gui_get_focus_owner()))
 		socket.module_dropped.connect(func(id):
 			if filled: _act("swap_attachment",[cell,slot,id])
 			else: _act("equip_item",[cell,id])
@@ -763,6 +903,7 @@ func _visible_items() -> Array[Dictionary]:
 			if an < 0: return false
 			if bn < 0: return true
 			return an < bn
+		if a.type != b.type: return a.type == "attachment"
 		var ar: int = Loot.rarity_index(str(a.get("rarity","common")))
 		var br: int = Loot.rarity_index(str(b.get("rarity","common")))
 		if ar != br: return ar > br
@@ -814,6 +955,12 @@ func _batch_footer() -> void:
 	var destination := _label("Tower %d · R%d C%d" % [int(run.towers[selected_cell].number), selected_cell / 9 + 1, selected_cell % 9 + 1], 16 if _portrait else 14, TEXT)
 	destination.name = "BatchTarget"
 	footer.add_child(destination)
+	if free <= 0:
+		footer.add_child(_button("Full  ·  Manage fitted modules",open_controller_workshop.bind(selected_cell,0),true,false,44,"attach:manage"))
+		return
+	if _bag_filter == "items" and count == 0:
+		footer.add_child(_label("Boosts work once. No slot needed.",16 if _portrait else 14,MINT))
+		return
 	footer.add_child(_label("%d selected · %d empty slots" % [count, free], 16 if _portrait else 14, MINT))
 	var install := _button((_hint("Y") + " · " if controller_mode else "") + "Install selected", install_selected_modules, true, count == 0 or count > free, 44, "attach:selected")
 	footer.add_child(install)
@@ -824,7 +971,7 @@ func _toggle_module(id: String) -> void:
 	else:
 		var free: int = 5 - run.towers[selected_cell].attachments.size()
 		if _selected_module_ids.size() >= free:
-			_message = "This tower has %d empty slots. Deselect a module to change your choices." % free
+			_message = "All five slots are full. Choose a fitted module to swap." if free == 0 else "Deselect a module to change your choices."
 			refresh()
 			return
 		_selected_module_ids.append(id)
@@ -839,11 +986,8 @@ func _bag_panel(content: VBoxContainer) -> void:
 		var used: int = tower.attachments.size()
 		_section(content, "TOWER %d · R%d C%d" % [int(tower.number), selected_cell / 9 + 1, selected_cell % 9 + 1], "%d / 5 fitted" % used)
 		_socket_strip(content, selected_cell)
-		_note(content, "Select several modules, then install them together on this tower.")
 		var count: int = _selected_module_ids.size()
-		if used >= 5: _note(content, "All five slots are full. Select a fitted module above to remove it.", GOLD)
 		if count > 0:
-			_note(content, "%d selected across all filters" % count, MINT)
 			content.add_child(_button("Clear selection", func(): _selected_module_ids.clear(); refresh(), false, false, 32, "gear:cancel"))
 	else:
 		var chosen: Dictionary = _selected_module()
@@ -852,24 +996,24 @@ func _bag_panel(content: VBoxContainer) -> void:
 			content.add_child(_button("Cancel selection", func(): _armed_id = ""; item_armed.emit(""); refresh(), false, false, 32, "gear:cancel"))
 		else:
 			_note(content, "Select a tower first to fit several modules at once. You can also drag modules onto towers.")
-	if run.mode != "freeplay": _note(content, "Gear returns after each wave. Loadouts can refit your next board.")
-	for entries in [
-		[["all", "All"], ["attack", "Attack"], ["support", "Support"], ["items", "Boosts"]],
-		[["slow", "Slow"], ["range", "Range"], ["damage", "Damage"], ["speed", "Speed"]]
-	]:
+	var rows := [[["all", "All"], ["attack", "Attack"], ["support", "Support"], ["items", "Boosts"]]]
+	if run.items.size() > 7 or _bag_filter in ["slow","range","damage","speed"]:
+		rows.append([["slow", "Slow"], ["range", "Range"], ["damage", "Damage"], ["speed", "Speed"]])
+	for entries in rows:
 		var filters := HBoxContainer.new()
 		filters.add_theme_constant_override("separation", 3)
 		content.add_child(filters)
 		for entry in entries:
 			var key: String = entry[0]
 			var filter := _button(entry[1], func(): _set_bag_filter(key), _bag_filter == key, false, 32, "filter:" + key)
-			filter.add_theme_font_size_override("font_size", 11)
+			filter.add_theme_font_size_override("font_size", 13)
 			_selection_style(filter, _bag_filter == key)
 			filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			filters.add_child(filter)
 	var visible_items: Array[Dictionary] = _visible_items()
-	_section(content,"YOUR GEAR" if _bag_filter != "items" else "SINGLE-USE BOOSTS", "%d items" % visible_items.size())
-	if visible_items.is_empty(): _note(content,"No gear in this category. Try another filter or open a chest.")
+	if visible_items.is_empty():
+		_note(content,"Nothing in this filter." if not run.items.is_empty() else "Find modules and one-use boosts in chests.")
+		content.add_child(_button("Chests  ·  %d sealed" % run.chests.size(),open_panel.bind("loot",selected_cell),false,false,42,"gear:chests"))
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -913,7 +1057,7 @@ func _bag_panel(content: VBoxContainer) -> void:
 # A compact left-to-right distance strip, even when the route doubles back.
 func _coverage_strip(content: VBoxContainer, zone: Dictionary) -> void:
 	var lane := VBoxContainer.new()
-	lane.add_theme_constant_override("separation",4)
+	lane.add_theme_constant_override("separation",2)
 	content.add_child(lane)
 	var strip := Control.new()
 	strip.name = "RouteCoverage"
@@ -939,28 +1083,34 @@ func _coverage_strip(content: VBoxContainer, zone: Dictionary) -> void:
 
 func _quick_fit(content: VBoxContainer, cell: int, zone: Dictionary) -> void:
 	var choice := {}
+	var tower: Dictionary = run.towers[cell]
+	var stats: Dictionary = run.tower_stats(cell)
+	var limits := {"frost":70.0/18.0,"gravity":0.8/0.14,"electric":6.0,"blast":3.0/0.35,"nova":2.5/0.20}
 	var best := -INF
 	for item: Dictionary in run.items:
 		if item.type != "attachment": continue
+		if float(stats.effects.get(item.kind,0)) >= float(limits.get(item.kind,INF)): continue
 		var score := float(item.power)
 		if item.kind == "range":
-			var new_range := minf(4.75,float(run.tower_stats(cell).range) + .28 * float(item.power))
+			if stats.range >= 4.75: continue
+			var new_range := minf(4.75,float(stats.range) + .28 * float(item.power))
 			var extra := StrategyFeedback.route_in_range(run.route,run.cell_position(cell),new_range) - float(zone.tiles)
-			if extra <= .001: continue
-			score += extra + (10.0 if zone.tiles <= .001 else 0.0)
+			if extra <= .001 and run.phase != "solve": continue
+			if run.phase != "solve": score += extra + (10.0 if zone.tiles <= .001 else 0.0)
 		elif zone.tiles <= .001 and run.phase != "solve": continue
-		elif item.kind in [["frost","gravity"],["electric","blast","nova"],["power","rapid"]][zone.role]:
+		elif run.phase != "solve" and item.kind in [["frost","gravity"],["electric","blast","nova"],["power","rapid"]][zone.role]:
 			score += 0.4
 		if score > best:
 			choice = item
 			best = score
 	if choice.is_empty(): return
 	var item_id := str(choice.id)
-	var quick := _button("Fit " + Card.effect_name(choice) + "\n" + _effect_preview(choice,cell),func():
-		if selected_cell != cell or not run.towers.has(cell): return
+	var change := ModulePreview.compare(run,cell,-1,choice)
+	var quick := _button("Quick Fit   ·   " + Card.effect_name(choice) + "\n" + change[0],func():
+		if selected_cell != cell or not is_same(tower,run.towers.get(cell)): return
 		if controller_workshop_cell >= 0 and not validate_controller_context(): return
 		_act("equip_item",[cell,item_id])
-		_focus_id("slot:%d" % run.towers[cell].attachments.size() if run.towers[cell].attachments.size() < 5 else "close")
+		_focus_id("slot:%d" % mini(4,run.towers[cell].attachments.size()))
 	,false,false,53,"gear:quick")
 	quick.tooltip_text = str(choice.name) + " · " + str(choice.rarity).capitalize() + "\n" + Loot.description(choice)
 	quick.add_theme_font_size_override("font_size",13)
@@ -974,7 +1124,7 @@ func remember_loadout() -> void:
 
 func _plan_button() -> Button:
 	if not _loadout_key.is_empty():
-		return _button("Back to gear",_hide_plan,false,false,35,"plan:close")
+		return _button("Back to modules",_hide_plan,false,false,35,"plan:close")
 	var button := _button("Loadouts",func(): _show_plan("previous" if run.gear_presets.has("previous") else "B" if run.gear_presets.has("B") and not run.gear_presets.has("A") else "A"),false,false,35,"plan:open")
 	button.tooltip_text = "Preview and reuse your saved module placements in this run."
 	_selection_style(button,run.gear_presets.has("previous"))
@@ -1041,7 +1191,7 @@ func _plan_panel(content: VBoxContainer) -> void:
 	var count: int = plan.available
 	var can_equip: bool = run.phase in ["solve","prep","battle"] and count > 0
 	if can_equip:
-		_note(content,"Matches tower numbers first, then the same stretch of road. Fitted gear stays put.")
+		_note(content,"Matches tower numbers first, then the same stretch of road. Fitted modules stay put.")
 		content.add_child(_button("Fit %d of %d modules" % [count,plan.total],_fit_plan.bind(key,plan),true,false,44,"plan:fit"))
 		var names := {}
 		for item: Dictionary in run.items: names[int(item.id)] = Card.effect_name(item)
@@ -1056,7 +1206,7 @@ func _plan_panel(content: VBoxContainer) -> void:
 		if pages > 1:
 			content.add_child(_button("Next towers   ·   %d / %d" % [_loadout_page + 1,pages],_show_plan.bind(key,(_loadout_page + 1) % pages),false,false,38,"plan:more"))
 		elif key == "previous":
-			content.add_child(_button("Back to gear",_hide_plan,false,false,38,"plan:done"))
+			content.add_child(_button("Back to modules",_hide_plan,false,false,38,"plan:done"))
 	elif plan.total > 0:
 		_note(content,"%d modules saved. Refitting needs loose modules and compatible towers with free sockets." % plan.total)
 	else:
@@ -1066,100 +1216,208 @@ func _plan_panel(content: VBoxContainer) -> void:
 		content.add_child(_button("Save current board to " + key,_write_plan.bind(key),false,fitted.is_empty(),42,"plan:save"))
 		if fitted.is_empty(): _note(content,"Fit a module on a tower to save its setup.",GOLD)
 
-func _effect_preview(item: Dictionary, cell: int) -> String:
-	var stats: Dictionary = run.tower_stats(cell)
-	var power: float = float(item.get("power",1))
-	var effects: Dictionary = stats.effects
-	match str(item.kind):
-		"power":
-			var before: float = float(stats.damage)
-			var after: float = before * (1.0 + .25 * (float(effects.get("power",0))+power)) / (1.0 + .25 * float(effects.get("power",0)))
-			return "Bolt damage: %.1f → %.1f" % [before,after]
-		"rapid":
-			var before: float = float(stats.attack_speed)
-			var after: float = before * (1.0 + .20 * (float(effects.get("rapid",0))+power)) / (1.0 + .20 * float(effects.get("rapid",0)))
-			return "Shots / sec: %.1f → %.1f" % [before,after]
-		"range":
-			var radius: float = float(stats.range)
-			var after := minf(4.75, radius + .28 * power)
-			if run.phase != "solve":
-				var center: Vector2 = run.cell_position(cell)
-				return "Route: %.1f → %.1f tiles" % [StrategyFeedback.route_in_range(run.route,center,radius), StrategyFeedback.route_in_range(run.route,center,after)]
-			return "Range: %.2f → %.2f cells" % [radius,after]
-	return Card._short_stat(item)
 
+func _camp_reset() -> void:
+	_camp_spin_open = false
+	_show_odds = false
+	_slot_result = {}
+	_slot_animated = false
+
+func _camp_initial_focus() -> String:
+	if _camp_spin_open:
+		if _slot_result.is_empty(): return "slot:odds"
+		var reward: Dictionary = _slot_result.reward
+		return "slot:reward" if reward.item != null or reward.chest != null else "slot:again"
+	if run.phase == "loot":
+		for kind in ["power", "salvage", "vitality"]:
+			if run.credits >= run.passive_cost(kind): return "passive:" + kind
+	return "slot:open"
+
+func _camp_show_spin() -> void:
+	if not _opened or current_panel != "camp" or run == null: return
+	_camp_reset()
+	_camp_spin_open = true
+	_message = ""
+	if is_instance_valid(_scroll): _scroll.scroll_vertical = 0
+	# Enter on a free action. Another confirm can inspect odds but cannot spend.
+	refresh(false)
+	_focus_id("slot:odds")
+
+func _camp_back() -> bool:
+	if not _opened or current_panel != "camp" or not _camp_spin_open: return false
+	if _show_odds:
+		_camp_toggle_odds()
+	else:
+		_camp_reset()
+		refresh(false)
+		_focus_id("slot:open")
+	return true
+
+func _camp_toggle_odds() -> void:
+	_show_odds = not _show_odds
+	if is_instance_valid(_scroll): _scroll.scroll_vertical = 0
+	refresh(false)
+	_focus_id("slot:odds")
 
 func _camp_panel(content: VBoxContainer) -> void:
-	_section(content, "SALVAGE SLOTS", "10 credits / spin")
-	var slot_box: PanelContainer = _panel(Color("574835"))
-	content.add_child(slot_box)
-	var slot_content: VBoxContainer = VBoxContainer.new()
-	slot_content.add_theme_constant_override("separation", 9)
-	slot_box.add_child(slot_content)
-	var reels: HBoxContainer = HBoxContainer.new()
-	reels.add_theme_constant_override("separation", 6)
-	slot_content.add_child(reels)
-	var symbols: Array = _slot_result.get("reels", ["gear", "credit", "chest-common"])
+	content.add_theme_constant_override("separation",8)
+	if _camp_spin_open:
+		_camp_spin_page(content)
+		return
+	_section(content,"RUN UPGRADES" if _portrait else "GUARANTEED","Until run ends")
+	if run.phase != "loot":
+		_note(content,"Spend credits after the wave.",GOLD)
+	elif run.credits < mini(run.passive_cost("vitality"),mini(run.passive_cost("power"),run.passive_cost("salvage"))):
+		_note(content,"Save credits for a run upgrade.",MUTED)
+	for kind in ["power","salvage","vitality"]:
+		_camp_choice(content,kind)
+	_section(content,"OPTIONAL","Random reward")
+	_camp_choice(content,"spin")
+
+func _camp_choice(content: VBoxContainer, kind: String) -> void:
+	var spin := kind == "spin"
+	var level := int(run.passives.get(kind,0))
+	var value := Loot.SLOT_COST if spin else int(run.passive_cost(kind))
+	var enabled: bool = spin or (run.phase == "loot" and run.credits >= value)
+	var titles := {"power":"Root reactor","salvage":"Salvage","vitality":"Living core","spin":"Lucky Spin"}
+	var effects := {
+		"power":"All towers · +%d%% → +%d%% base damage" % [level*9,(level+1)*9],
+		"salvage":"Better chests and more chances for extra fragments.",
+		"vitality":"Max core health %d → %d. Heal 4 now." % [run.max_health,run.max_health+4],
+		"spin":"Check odds · %d credits per spin" % value,
+	}
+	var activate := _camp_show_spin if spin else _act.bind("buy_passive",[kind])
+	var choice := _button("",activate,false,not enabled,74 if not _portrait else 86,"slot:open" if spin else "passive:"+kind)
+	choice.tooltip_text = str(titles[kind]) + " · " + str(effects[kind])
+	if not enabled:
+		choice.tooltip_text += "\nAvailable after the wave." if run.phase != "loot" else "\nNeed %d more credits." % [value-run.credits]
+	content.add_child(choice)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation",8)
+	choice.add_child(row)
+	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	row.offset_left = 7
+	row.offset_right = -8
+	row.offset_top = 4
+	row.offset_bottom = -5
+	var art := CampArt.new()
+	art.subject = kind
+	art.custom_minimum_size = Vector2(44,44)
+	art.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(art)
+	var words := VBoxContainer.new()
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	words.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	words.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	words.add_theme_constant_override("separation",2)
+	row.add_child(words)
+	var line := HBoxContainer.new()
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	line.add_theme_constant_override("separation",4)
+	words.add_child(line)
+	var title := _label(titles[kind] if spin else "%s   Lv %d" % [titles[kind],level],14,TEXT)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(title)
+	line.add_child(_label("View  ›" if spin else "%d credits" % value,12,MINT if spin else GOLD if enabled else MUTED))
+	var effect := _label(effects[kind],13,Color("b9d0d7") if enabled else MUTED)
+	effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	words.add_child(effect)
+
+func _camp_spin_page(content: VBoxContainer) -> void:
+	_section(content,"PRIZE ODDS" if _show_odds else ("YOUR REWARD" if not _slot_result.is_empty() else "POSSIBLE PRIZES"),"Credits")
+	if _show_odds:
+		_camp_odds(content)
+		return
+	var result := not _slot_result.is_empty()
+	var rewards: Dictionary = _slot_result.get("reward",{})
+	var panel := _panel(Color("755d3c"))
+	content.add_child(panel)
+	var stack := VBoxContainer.new()
+	stack.add_theme_constant_override("separation",7)
+	panel.add_child(stack)
+	var reels := HBoxContainer.new()
+	reels.add_theme_constant_override("separation",6)
+	stack.add_child(reels)
+	var symbols: Array = _slot_result.get("reels",["gear","credit","chest-common"])
 	for i in range(3):
-		var reel: PanelContainer = _panel(Color("3a474b"))
+		var reel := _panel(Color("3a474b"))
 		reel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		reels.add_child(reel)
-		var symbol: String = str(symbols[i]) if i < symbols.size() else "gear"
-		var rarity: String = symbol.trim_prefix("chest-") if symbol.begins_with("chest-") else "common"
-		var color: Color = Loot.rarity_color(rarity) if symbol.begins_with("chest") else GOLD
-		var icon: Control = _icon(symbol, color, Vector2(40, 58))
-		reel.add_child(icon)
-		if not _slot_result.is_empty() and not _slot_animated:
-			icon.modulate.a = 0.15
-			var tween: Tween = create_tween()
-			tween.tween_interval(0.18 + float(i) * 0.15)
-			tween.tween_property(icon, "modulate:a", 1.0, 0.28)
-	if not _slot_result.is_empty():
+		var symbol := str(symbols[i])
+		var tint := Loot.rarity_color(symbol.trim_prefix("chest-")) if symbol.begins_with("chest-") else GOLD
+		if symbol == "gear":
+			symbol = str(rewards.item.kind) if result else "rapid"
+			tint = Color(Loot.KIND_COLORS.get(symbol,"74e0c3"))
+		var art := _icon(symbol,tint,Vector2(41,43))
+		reel.add_child(art)
+		if result and not _slot_animated and not reduced_motion:
+			art.modulate.a = 0.16
+			art.create_tween().tween_property(art,"modulate:a",1.0,0.13).set_delay(0.08*i)
+	if result:
 		_slot_animated = true
-		_note(slot_content, str(_slot_result.get("message", _slot_result.get("label", "Reward added to Gear."))), MINT)
-	var can_spin: bool = int(run.credits) >= Loot.SLOT_COST and str(run.phase) == "loot"
-	slot_content.add_child(_button("Spin · 10 credits", _spin, true, not can_spin, 44, "slot:spin"))
-	if str(run.phase) != "loot":
-		_note(slot_content, "Slots open after the wave. Finish this battle to spin.", GOLD)
-	elif int(run.credits) < Loot.SLOT_COST:
-		_note(slot_content, "Need %d more credits to spin." % (Loot.SLOT_COST - int(run.credits)), GOLD)
+		_camp_receipt(stack,content,rewards)
 	else:
-		_note(slot_content, "Ready to spin · %d credits available" % int(run.credits), MINT)
-	_note(content, "Every spin gives a reward. If you get fewer than 10 credits back, you also get a common module.", GOLD)
-	content.add_child(_button("Hide odds" if _show_odds else "View odds", func(): _show_odds = not _show_odds; refresh(), false, false, 32, "slot:odds"))
-	if _show_odds:
-		_note(content, "25%: common module\n20%: 5 credits + common module\n25%: 10 credits\n20%: 20 credits\n5%: 30 credits\n5%: sealed chest + 10 credits\n\nAverage return: 9.5 credits per 10-credit spin, plus gear or chests. Chest rewards still need fragments to open.")
-	if str(run.phase) != "loot": _note(content, "Camp purchases and slots open after each wave.", GOLD)
+		_note(stack,"Win credits, a module or a sealed chest. You may get fewer credits back.",TEXT)
+		if run.phase != "loot":
+			_note(content,"Available after the wave.",GOLD)
+		elif run.credits < Loot.SLOT_COST:
+			var need := Loot.SLOT_COST - int(run.credits)
+			_note(content,"Need %d more credit%s." % [need,"" if need == 1 else "s"],GOLD)
+		content.add_child(_button("View odds",_camp_toggle_odds,false,false,42,"slot:odds"))
+		var can_spin: bool = run.phase == "loot" and run.credits >= Loot.SLOT_COST
+		content.add_child(_button("Spin for %d credits" % Loot.SLOT_COST,_spin,true,not can_spin,46,"slot:spin"))
+	content.add_child(_button("Back to Camp",_camp_back,false,false,42,"slot:back"))
 
-	_note(content, "These upgrades last for the rest of this run.")
-	_section(content, "RUN UPGRADES", "Lasts for this run")
-	var definitions: Array[Dictionary] = [
-		{"id":"power", "name":"Root reactor", "detail":"+9% base bolt damage per level, for every tower", "icon":"power"},
-		{"id":"salvage", "name":"Salvage drone", "detail":"Better chest rarity and a chance for extra fragments", "icon":"rapid"},
-		{"id":"vitality", "name":"Living core", "detail":"+4 maximum core health; repairs 4 health now", "icon":"repair"}
-	]
-	for entry in definitions:
-		var kind: String = str(entry.id)
-		var cost: int = int(run.passive_cost(kind))
-		var level: int = int(run.passives.get(kind, 0))
-		var row: PanelContainer = _panel(LINE)
-		content.add_child(row)
-		var box: VBoxContainer = VBoxContainer.new()
-		box.add_theme_constant_override("separation", 4)
-		row.add_child(box)
-		var title_row := HBoxContainer.new()
-		title_row.add_theme_constant_override("separation",8)
-		box.add_child(title_row)
-		title_row.add_child(_icon(str(entry.icon),MINT if kind != "vitality" else GOLD,Vector2(38,42)))
-		var titles := VBoxContainer.new()
-		titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		title_row.add_child(titles)
-		titles.add_child(_label("LEVEL %02d" % level,10,MINT))
-		var title := _label(str(entry.name),16,TEXT)
-		title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		titles.add_child(title)
-		_note(box, str(entry.detail))
-		box.add_child(_button("Improve   ·   %d" % cost, func(): _act("buy_passive", [kind]), false, int(run.credits) < cost or str(run.phase) != "loot", 34, "passive:" + kind))
+func _camp_receipt(stack: VBoxContainer, content: VBoxContainer, reward: Dictionary) -> void:
+	var amount := int(_slot_result.credits)
+	var net := int(_slot_result.net_credits)
+	var receipt := "Spent %d   ·   Won %d   ·   Net %s%d" % [_slot_result.cost,amount,"+" if net > 0 else "",net]
+	var status := _label(receipt,14,GOLD if net < 0 else MINT)
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stack.add_child(status)
+	if reward.item != null:
+		_note(stack,"%s added to Modules." % Card.effect_name(reward.item),TEXT)
+		content.add_child(_button("View new module",_show_new_gear.bind([reward.item]),true,false,44,"slot:reward"))
+	elif reward.chest != null:
+		_note(stack,"%s chest added to Chests. Open with %d fragments." % [str(reward.chest.rarity).capitalize(),reward.chest.cost],TEXT)
+		content.add_child(_button("View new chest",_camp_view_chest.bind(int(reward.chest.id)),true,false,44,"slot:reward"))
+	else:
+		_note(stack,"Credits added to your balance.",TEXT)
+	content.add_child(_button("Spin options",_camp_show_spin,false,false,42,"slot:again"))
+
+func _camp_view_chest(id: int) -> void:
+	open_panel("loot",selected_cell)
+	_loot_table.focus_chest(id)
+
+func _camp_odds(content: VBoxContainer) -> void:
+	content.add_child(_button("Back to Lucky Spin",_camp_toggle_odds,false,false,42,"slot:odds"))
+	var odds := VBoxContainer.new()
+	odds.add_theme_constant_override("separation",6)
+	content.add_child(odds)
+	var chest_units := 0
+	var credits_units := 0
+	for outcome in Loot.SLOT_TABLE:
+		credits_units += int(outcome.units)*int(outcome.credits)
+		if outcome.chest != "":
+			chest_units += int(outcome.units)
+			continue
+		_camp_chance(odds,outcome.label,int(outcome.units))
+	_camp_chance(odds,"10 credits + sealed chest",chest_units)
+	_note(content,"Average payout %.1f credits per %d spent, plus any modules or chests." % [credits_units/1000.0,Loot.SLOT_COST],GOLD)
+	_note(content,"Chests still need fragments. Odds per spin include 2% common, 1.5% uncommon, 1% rare, 0.4% epic and 0.1% legendary.")
+	content.add_child(_button("Back to Lucky Spin",_camp_toggle_odds,false,false,42,"slot:odds_done"))
+
+func _camp_chance(parent: VBoxContainer, prize: String, units: int) -> void:
+	var row := HBoxContainer.new()
+	parent.add_child(row)
+	var chance := _label("%d%%" % [units/10],14,MINT)
+	chance.custom_minimum_size.x = 42
+	row.add_child(chance)
+	var label := _label(prize,14,TEXT)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	row.add_child(label)
 
 func _mini_grid(content: VBoxContainer, heading: bool = true) -> void:
 	var selected_family: int = int(run.towers[selected_cell].number) if run.towers.has(selected_cell) else 0
@@ -1211,11 +1469,14 @@ func _open_chest(id) -> void:
 	_loot_table.open_chest(id)
 
 func _spin() -> void:
+	if not _opened or current_panel != "camp" or not _camp_spin_open or _show_odds or not _slot_result.is_empty(): return
+	if run.phase != "loot" or run.credits < Loot.SLOT_COST: return
 	var result: Dictionary = run.spin_slots()
 	_message = ""
 	if bool(result.get("ok", false)):
 		_slot_result = result.duplicate(true)
 		_slot_animated = false
+		_controller_focus_id = _camp_initial_focus()
 	else: _message = str(result.get("message", ""))
 	changed.emit(result)
 

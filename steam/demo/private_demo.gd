@@ -26,6 +26,7 @@ var _trial_detail: Label
 
 func _ready() -> void:
 	super._ready()
+	dock.closed.connect(_return_from_rewards,CONNECT_DEFERRED)
 	if "--smoke-test" in OS.get_cmdline_user_args():
 		print("SUDOKU_DEFENSE_BLOOM_PREVIEW_READY ", ProjectSettings.get_setting("application/config/version"))
 
@@ -95,7 +96,7 @@ func _select_option(is_round: bool, value: int) -> void:
 func _update_trial() -> void:
 	_trial_play.text = "Play %02d    ·    %s" % [trial_round,TITLES[trial_round]]
 	_trial_warning.text = WARNINGS[trial_round]
-	_trial_detail.text = "Solve at your pace. Each answer grows a tower. Pick a 3×3 box for Bloom in Prepare." if trial_count == 0 else "Start with %d towers and gear. Pick one 3×3 box for Bloom. It fires when a threat arrives." % trial_count
+	_trial_detail.text = "Solve at your pace. Each answer grows a tower. Pick a 3×3 box for Bloom in Prepare." if trial_count == 0 else "Start with %d towers. Pick a 3×3 box for Bloom. Win to try your rewards on the same board." % trial_count
 	for row in [1,2]:
 		for b: Button in _row_controls[row]:
 			var selected: bool = b.get_meta("option") == (trial_round if row == 1 else trial_count)
@@ -135,7 +136,9 @@ func _controller_action(action: String) -> void:
 	if _in_setup() and action == "advance":
 		_start_trial()
 		return
+	var targeting: bool = _in_trial and run.phase == "loot" and not armed_item.is_empty() and not menu_open
 	super._controller_action(action)
+	if targeting and action == "cancel": _return_from_rewards()
 
 func _start_trial() -> void:
 	if tutorial.active: tutorial.restore()
@@ -168,7 +171,7 @@ func _start_trial() -> void:
 
 # Prebuilt examples use the same authored centers and gear at every solve
 # budget. Missing plants fall back to the closest unassigned tower. Manual
-# puzzles keep the same modules in Gear so the player can choose their fit.
+# puzzles leave the same modules free so the player can choose their fit.
 func _fit_trial_kit() -> void:
 	if trial_round == 1: return
 	var targets := [34,30,67] if trial_round == 20 else [32,39,55]
@@ -220,6 +223,10 @@ func _trial_first_blank() -> int:
 	return run.board.find(0)
 
 func _advance() -> void:
+	if _in_trial and run.phase == "loot":
+		if dock.is_open(): dock.close_panel()
+		_return_from_rewards()
+		return
 	if _in_trial and run.phase == "prep":
 		_before_launch = run.save_data()
 	super._advance()
@@ -231,6 +238,51 @@ func _retry_defense() -> void:
 	run.drain_events()
 	_enter_trial()
 
+# A private victory stops on the real final-wave payout. Temporarily make
+# that payout spendable through the same screens used between campaign waves.
+# The cap never moves and the original launch snapshot stays independent.
+func _open_trial_rewards(panel: String) -> void:
+	if not _in_trial or run.phase not in ["won","loot"] or _before_launch.is_empty(): return
+	run.phase = "loot"
+	last_phase = "loot"
+	has_active_run = true
+	_open_management(panel)
+
+func _return_from_rewards() -> void:
+	# Selecting a module can close the panel to let the player aim at a tower.
+	if not _in_trial or run.phase != "loot" or not has_active_run or menu_open: return
+	if dock.is_open() or not armed_item.is_empty(): return
+	_show_demo_end(true,run.score)
+
+func _refresh() -> void:
+	super._refresh()
+	if _in_trial and run.phase == "loot":
+		next_button.text = "Back to results"
+		phase_detail.text = "REMATCH" if portrait_layout else "REMATCH\n\nUse your rewards on this same board."
+
+func _rematch() -> void:
+	if not _in_trial or run.phase != "loot" or _before_launch.is_empty(): return
+	# Reset the route, core, Bloom and all combat timers from Prepare. Carry the
+	# earned inventory and the actual spent balances, including unique item IDs.
+	var replay := _before_launch.duplicate(true)
+	var earned: Dictionary = run.save_data()
+	for key in ["credits","fragments","chests","items","next_id","passives","max_health","family_levels","inventory","gear_presets"]:
+		replay.state[key] = earned.state[key]
+	replay.rng_state = earned.rng_state
+	replay.state.health = run.max_health
+	for tower: Dictionary in replay.state.towers:
+		var fitted: Dictionary = run.towers[tower.cell]
+		for key in ["level","attachments","target_priority"]:
+			tower[key] = fitted[key]
+	# Temporary reserve placements disappear on replay. Recover their modules.
+	for tower: Dictionary in earned.state.towers:
+		if replay.state.board[tower.cell] == 0:
+			replay.state.items.append_array(tower.attachments)
+	if not run.load_data(replay):
+		_toast("Could not prepare the rematch. Retry with the original kit.",false)
+		return
+	_enter_trial()
+
 func _start_fresh_board() -> void:
 	_in_trial = false
 	super._start_fresh_board()
@@ -239,12 +291,35 @@ func _start_demo_guide() -> void:
 	_in_trial = false
 	super._start_demo_guide()
 
+func _reward_choice(panel: String, title: String, balance: String) -> Button:
+	var action := button(title, _open_trial_rewards.bind(panel))
+	action.set_meta("menu_height",72)
+	action.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for key in ["normal","hover","pressed","focus"]:
+		var surface := action.get_theme_stylebox(key)
+		surface.content_margin_left = 54
+		surface.content_margin_bottom = 32
+	var icon := QuickIconScript.new()
+	icon.icon_kind = "chest" if panel == "loot" else "camp"
+	icon.position = Vector2(10,16)
+	icon.size = Vector2(38,38)
+	action.add_child(icon)
+	var funds := label(balance,14,Color("c6a0ff") if panel == "loot" else AMBER)
+	funds.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	funds.set_meta("modal_fit_text",true)
+	funds.position = Vector2(54,37)
+	action.add_child(funds)
+	return action
+
 func _show_demo_end(defended: bool, final_score: int) -> void:
 	if not _in_trial:
 		super._show_demo_end(defended,final_score)
 		return
 	has_active_run = false
-	var box := _modal(640,510)
+	var managing: bool = run.phase == "loot"
+	var claim: bool = defended and not _before_launch.is_empty()
+	var box := _modal(692,560 if claim else 430)
 	box.add_child(label("ROUND %02d    /    %s" % [trial_round,str(TITLES[trial_round]).to_upper()],15,MINT))
 	box.add_child(label("Perfect defense" if run.wave_damage == 0 else ("Core held" if defended else "Core fell"),32,WHITE))
 	var details := "%d defeated    ·    %d core damage    ·    %.1f s at 1×" % [run.kills,run.wave_damage,run.battle_time]
@@ -264,9 +339,23 @@ func _show_demo_end(defended: bool, final_score: int) -> void:
 	advice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	advice.custom_minimum_size.y = 52
 	box.add_child(advice)
-	var replay := button("Retry defense",_retry_defense,true)
+	var replay := button("Retry defense",_retry_defense,not managing)
+	if claim:
+		var actions := HBoxContainer.new()
+		actions.add_theme_constant_override("separation",10)
+		box.add_child(actions)
+		var ready: int = run.chest_open_plan().count
+		var chests := "Chests  ·  %d of %d ready" % [ready,run.chests.size()] if not run.chests.is_empty() else "Chests"
+		actions.add_child(_reward_choice("loot",chests,"%d fragments available" % run.fragments))
+		actions.add_child(_reward_choice("camp","Camp  ·  Upgrades","%d credits available" % run.credits))
+		box.add_child(label("Open chests for modules and boosts. Lucky Spin is optional in Camp.",16,MUTED))
+		if managing:
+			var rematch := button("Rematch with rewards",_rematch,true)
+			box.add_child(rematch)
+			replay.text = "Retry with original kit"
+			rematch.grab_focus()
+		else:
+			box.add_child(label("Try rewards in a rematch, or retry with the same kit.",16,MINT))
 	box.add_child(replay)
 	box.add_child(button("Choose a round or board",_leave_round))
-	box.add_child(button("Play a fresh board",_start_fresh_board))
-	box.add_child(button("Quit demo",_request_quit))
-	replay.grab_focus()
+	if not managing: replay.grab_focus()

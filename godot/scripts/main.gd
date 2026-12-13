@@ -358,7 +358,7 @@ func _build_ui() -> void:
 	reserve_button = button("Buy reserve  ·  6",func(): _action(run.buy_seed(selected_number if selected_number>0 else 1)))
 	reserve_button.tooltip_text = "Buy one emergency seed of the selected number"
 	positioned(reserve_button,Rect2(30,617,174,44))
-	bag_button = button("Gear",func(): _toggle_dock("bag"))
+	bag_button = button("Modules",func(): _toggle_dock("bag"))
 	bag_button.tooltip_text = "Equip modules and use boosts (X)."
 	positioned(bag_button,Rect2(1092,94,164,46))
 	_add_quick_icon(bag_button,"gear")
@@ -367,7 +367,7 @@ func _build_ui() -> void:
 	positioned(loot_button,Rect2(1092,149,164,46))
 	_add_quick_icon(loot_button,"chest")
 	var camp: Button = hud("camp", button("Camp",func(): _toggle_dock("camp")))
-	camp.tooltip_text = "Passives and salvage slots, available between battles"
+	camp.tooltip_text = "Spend credits on run upgrades after a wave. Lucky Spin is optional."
 	positioned(camp,Rect2(1092,204,164,46))
 	_add_quick_icon(camp,"camp")
 	var camera_button: Button = hud("camera",button("Camera",_toggle_camera_mode))
@@ -837,7 +837,7 @@ func _refresh() -> void:
 	# selected-square/candidate area or suppressing ordinary action feedback.
 	var any_save_failed := save_failed or achievement_save_failed
 	hud_nodes.menu.text = "Save!" if any_save_failed else _controller_hint("Start") if controller_used else "Menu"
-	hud_nodes.menu.tooltip_text = "Latest progress is not saved. Open to retry saving." if any_save_failed else _controller_hint("Start / Menu: Gear, Chests, Camp and settings")
+	hud_nodes.menu.tooltip_text = "Latest progress is not saved. Open to retry saving." if any_save_failed else _controller_hint("Start / Menu: Modules, Chests, Camp and settings")
 	hud_nodes.menu.add_theme_color_override("font_color",AMBER if any_save_failed else WHITE)
 	if _controller_number_cell >= 0 and (not _number_placement_allowed() or run.phase != _controller_number_phase or selected_cell != _controller_number_cell or run.board[_controller_number_cell] != 0):
 		_close_controller_numbers()
@@ -861,7 +861,7 @@ func _refresh() -> void:
 			next_button.text = "Prepare defense"
 		"prep":
 			var forecast: Dictionary = run.wave_forecast()
-			phase_detail.text = "%d INCOMING%s\nRoute locked · fit gear" % [int(forecast.count)," · BOSS" if bool(forecast.boss) else ""]
+			phase_detail.text = "%d INCOMING%s\nPath locked" % [int(forecast.count)," · BOSS" if bool(forecast.boss) else ""]
 			progress.value = 100
 			next_button.text = "Launch wave"
 		"battle":
@@ -871,7 +871,7 @@ func _refresh() -> void:
 			progress.value = 100.0*(run.spawn_total-_wave_enemies_remaining())/maxi(1,run.spawn_total)
 			next_button.text = ("Stop fast-forward" if cleanup_fast else "Fast-forward 8x") if _cleanup_available() else "Wave in progress"
 		"loot":
-			phase_detail.text = "WAVE CLEAR\n\nChests carry over.\nVisit Camp or play on."
+			phase_detail.text = "WAVE CLEAR\n\nChests carry over.\nCamp upgrades last all run."
 			progress.value = 100
 			next_button.text = "Next round"
 		_:
@@ -888,17 +888,20 @@ func _refresh() -> void:
 		hud_nodes.intel.add_theme_color_override("font_color",AMBER if bool(forecast.boss) else WHITE)
 	reserve_button.text = "Seed %d  +1  ·  6" % selected_number if selected_number>0 else "Buy seed 1  ·  6"
 	reserve_button.disabled = run.credits < 6 or run.phase in ["won","lost"]
-	bag_button.text = _controller_hint("X Gear") if controller_used else "Gear"
-	loot_button.text = "Chests"
+	bag_button.text = _controller_hint("X Modules") if controller_used and not portrait_layout and layout_size.y >= 700 else "Modules"
+	# Reserve enough room for a remapped shoulder or trigger.
+	if not portrait_layout and layout_size.y >= 700: _font(bag_button,16 if controller_used else 17)
+	bag_button.tooltip_text = _controller_hint("X opens Modules. Fit modules for free or use a single-use boost.")
+	loot_button.text = ("Chests  %d" % run.chests.size()) if not run.chests.is_empty() and layout_size.y >= 700 and not portrait_layout else "Chests"
 	loot_button.tooltip_text = _controller_hint("%d unopened - use fragments to open. Start / Menu: Chests." % run.chests.size())
-	hud_nodes.camp.text = "Camp / Slots" if not portrait_layout and layout_size.y >= 700 else "Camp"
+	hud_nodes.camp.text = "Camp"
 	pause_label.visible = (manual_pause or dock.is_open() or not armed_item.is_empty()) and not menu_open
 	pause_label.text = "TACTICAL PAUSE  ·  Choose a tower · A attach · B cancel" if not armed_item.is_empty() else ("TACTICAL PAUSE  ·  Manage your loadout" if dock.is_open() else "PAUSED  ·  P / Start to resume")
 	if selected_cell >= 0:
 		selected_label.text = "ROW %d  /  COLUMN %d" % [selected_cell/9+1,selected_cell%9+1]
 		if run.towers.has(selected_cell):
 			var t: Dictionary = run.towers[selected_cell]
-			candidate_label.text = "Tower %d · Level %d\n%d / 5 modules\n%s" % [t.number,run.tower_stats(selected_cell).level,t.attachments.size(),_controller_hint("A customize") if controller_used else "Click to customize"]
+			candidate_label.text = "Tower %d · Level %d\n%d / 5 modules\n%s" % [t.number,run.tower_stats(selected_cell).level,t.attachments.size(),_controller_hint("A tower") if controller_used else "Click to customize"]
 		elif run.givens[selected_cell]:
 			candidate_label.text = "Fixed clue.\nPlant towers in\nempty squares."
 		elif board_notes:
@@ -935,14 +938,22 @@ func _refresh() -> void:
 				candidate_label.text = "Use Reserve seeds to plant during the wave."
 			_:
 				selected_label.text = "WAVE COMPLETE" if run.phase != "lost" else "CORE DESTROYED"
-				candidate_label.text = "Open Chests to collect gear." if run.phase == "loot" else "Open Run results to continue."
+				candidate_label.text = "Use fragments to open Chests." if run.phase == "loot" else "Open Run results to continue."
 	_refresh_strategy_preview()
-	controls_label.text = "D-PAD grid   A choose   LB/RB number   X gear   Start menu" if controller_used else "TAP / DRAG to plant   RIGHT-DRAG / Q E rotate   HOME reset   ESC menu"
-	if controller_used and _tower_navigation_active(): controls_label.text = "LS aim / release to select   A customize   LB/RB tower   X gear"
+	controls_label.text = "D-PAD grid   A choose   LB/RB number   X modules   Start menu" if controller_used else "TAP / DRAG to plant   RIGHT-DRAG / Q E rotate   HOME reset   ESC menu"
+	if controller_used and _tower_navigation_active(): controls_label.text = "LS aim / release to select   A tower   LB/RB tower   X modules"
 	if controller_used and not _controller_pointer_active():
-		if dock.controller_context_active(): controls_label.text = "A choose / equip module   B back   LB / RB tower"
-		elif run.phase == "prep" and run.towers.has(selected_cell) and not dock.is_open(): controls_label.text = "LS aim / release   A module slot   LB/RB tower   Y launch"
-		elif _cleanup_controls_available(): controls_label.text = "Y stop fast-forward   B stop   A inspect   X gear" if cleanup_fast else "Y fast-forward 8x (enemies too)   A inspect   X gear"
+		if dock.is_open():
+			if dock.controller_picker_slot >= 0:
+				controls_label.text = "A choose   B back   LB / RB change tower"
+			elif dock.current_panel == "tower":
+				controls_label.text = "A choose   Y upgrade   LB / RB towers   B back" if run.phase in ["prep","battle","solve"] and run.towers.has(selected_cell) else "A choose   LB / RB towers   B back"
+			elif dock.current_panel == "bag" and run.towers.has(selected_cell) and dock._loadout_key.is_empty():
+				controls_label.text = "A select   Y install   LB / RB tabs   B back"
+			else:
+				controls_label.text = "A choose   LB / RB tabs   B back"
+		elif run.phase == "prep" and run.towers.has(selected_cell) and not dock.is_open(): controls_label.text = "LS aim / release   A tower   LB/RB tower   Y launch"
+		elif _cleanup_controls_available(): controls_label.text = "Y stop fast-forward   B stop   A inspect   X modules" if cleanup_fast else "Y fast-forward 8x (enemies too)   A inspect   X modules"
 	if controller_used and not armed_item.is_empty(): controls_label.text = "LS aim / release   D-PAD tower   A attach module   B cancel"
 	if not controller_used and _tower_navigation_active(): controls_label.text = "POINT to aim   CLICK to select / customize   RIGHT-DRAG rotate   ESC menu"
 	if _controller_pointer_active(): controls_label.text = "RS cursor   R3 click   RT drag   LT precision   L3 camera   D-PAD grid"
@@ -1031,7 +1042,7 @@ func _refresh_bloom() -> void:
 	if run.phase == "prep" and not portrait_layout:
 		phase_detail.text = "%d INCOMING\n%s" % [int(run.wave_stats().count),_wave_warning().to_upper()]
 		if simple: phase_detail.text += "\nRoots fire automatically" if run.bloom_box >= 0 else "\nNo Bloom in range"
-		if controller_used and not _controller_pointer_active(): controls_label.text = _controller_hint("B move Bloom   A gear   LB/RB tower   Y launch")
+		if controller_used and not _controller_pointer_active(): controls_label.text = _controller_hint("B Bloom   A tower   X modules   Y launch")
 	var rect := number_buttons[0].get_rect()
 	var right: float = hud_nodes.speed.position.x - 14.0
 	if portrait_layout: right = layout_size.x - 20.0
@@ -1206,10 +1217,11 @@ func _eligible_upgrade_towers() -> Array[int]:
 	return result
 
 func _cycle_upgrade_tower(direction: int) -> void:
-	var candidates := _eligible_upgrade_towers()
-	if candidates.is_empty():
-		_toast("No available modules." if not run.items.any(func(item): return str(item.get("type","")) == "attachment") else "Every tower's module slots are full.",false)
-		return
+	# When fitting an empty socket, skip full towers. In the workshop itself
+	# every tower is a valid destination for an upgrade, inspection or swap.
+	var candidates := _eligible_upgrade_towers() if dock.controller_picker_slot >= 0 and dock._picker_original_id.is_empty() else _tower_cells()
+	if candidates.is_empty(): candidates = _tower_cells()
+	if candidates.is_empty(): return
 	var workshop: bool = dock.controller_context_active()
 	var index := candidates.find(selected_cell)
 	var target: int = candidates[0] if direction > 0 else candidates.back()
@@ -1238,7 +1250,7 @@ func _controller_module_equipped(origin_cell: int) -> void:
 	# Preserve any warning from the save attempted by _action.
 	if not save_failed:
 		if run.towers[origin_cell].attachments.size() >= 5: _toast("Module fitted. This tower's five slots are full.")
-		elif not run.items.any(func(item): return str(item.get("type","")) == "attachment"): _toast("Module fitted. No modules remaining in Gear.")
+		elif not run.items.any(func(item): return str(item.get("type","")) == "attachment"): _toast("Module fitted. No spare modules left.")
 		else: _toast("Module fitted. This tower's next empty slot is selected.")
 	_refresh()
 
@@ -2298,9 +2310,9 @@ func _show_pause_menu() -> void:
 		intel.set_meta("focus_id","wave:intel")
 		actions.add_child(intel)
 	actions.add_child(button("Settings",_show_settings.bind(false)))
-	actions.add_child(button("Manage gear",func(): _open_management("bag")))
-	actions.add_child(button("Chests / Open all",func(): _open_management("loot")))
-	actions.add_child(button("Camp / Salvage slots",func(): _open_management("camp")))
+	actions.add_child(button("Modules and boosts",func(): _open_management("bag")))
+	actions.add_child(button("Chests · spend fragments",func(): _open_management("loot")))
+	actions.add_child(button("Camp · run upgrades",func(): _open_management("camp")))
 	if run.phase == "battle":
 		actions.add_child(button("Finish reserve planting" if reserve_mode else "Plant reserve seeds",func(): _close_overlay(); _toggle_reserve_mode()))
 	actions.add_child(button("How to play",_help))
@@ -2382,9 +2394,9 @@ func _help() -> void:
 	box.add_child(button("Feedback / report a bug",feedback_ui.show_panel))
 	for text in [
 		"01  SOLVE  ·  Each row, column and 3×3 box uses 1–9 once. Tap an empty square, then tap its number or press 1–9 on the number row or numpad (Num Lock on). Choose Prepare defense when ready. Timed runs also advance when the clock expires, and a wrong answer costs up to 5 seconds. Untimed runs give you as long as you want.",
-		"02  PREPARE  ·  The gold path locks when Solve ends. Select a tower, choose + and pick a module. All five sockets are available. Wave intel shows what is coming. Launch when ready. Modules return to Gear each new board.",
+		"02  PREPARE  ·  Choose a tower. Spend credits to raise its damage for this board, or upgrade its number for the whole run. Pick + to fit a module for free. Choose a filled socket to swap or remove it.",
 		"03  DEFEND  ·  Your recent answers shape the route before battle. During the wave, use reserve seeds to add towers. Wrong numbers are allowed, but add corruption: later enemies have more health, and those towers disappear after the wave.",
-		"04  LOOT  ·  Open all affordable chests together, or enable automatic opening below. Both use the same fragment costs. Camp offers salvage slots and upgrades between rounds. Credits, gear and number upgrades carry over."
+		"04  LOOT  ·  Fragments open chests. Modules return to your inventory each round. Boosts work once. Camp lets you spend credits on run upgrades or try an optional Lucky Spin. You can also keep everything and play on."
 	]:
 		var l := label(text,17,WHITE)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2402,7 +2414,7 @@ Controller: press L3, use the right stick, R3 to reset, B to finish."),15,MUTED)
 	box.add_child(label("CONTROLLER",12,MINT))
 	var input_label := label(ControllerBindings.help_text(controller.bindings),15,MUTED)
 	box.add_child(input_label)
-	box.add_child(label(_controller_hint("Tower modules: A on a tower focuses its first empty + socket. A opens available modules; A fits one and returns to this tower. B returns one step.\nLeft stick: aim at a highlighted tower, then release to select once. D-pad steps between towers. Mouse / trackpad: point to preview, click toward a tower to select, or click it directly to customize. LB / RB cycle towers; solving keeps number selection. Gear: A selects modules; Y installs the selection on this tower. Start opens Gear, Chests and Camp."),15,MUTED))
+	box.add_child(label(_controller_hint("Use the left stick to aim and release to select a tower. A opens its workshop. LB / RB change towers. In the workshop, Y spends credits on one level. Choose + to fit a module for free or a fitted socket to compare, swap or remove it. B goes back.\nX opens Modules. With a tower selected, mark several modules with A and install them with Y. You can also drag a module onto a tower or socket. Start opens Modules, Chests and Camp."),15,MUTED))
 	_add_preference_buttons(box)
 	var speed := button("Battle speed: %dx" % int(game_speed),_cycle_speed)
 	speed.pressed.connect(func(): speed.text = "Battle speed: %dx" % int(game_speed))
@@ -2444,12 +2456,12 @@ func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> vo
 	var stat := "+%d credits     ·     Core %d / %d" % [run.last_wave_bonus,run.health,run.max_health]
 	if run.modern and run.bloom_hits > 0: stat += "     ·     Bloom hit %d" % run.bloom_hits
 	box.add_child(label(stat,18,AMBER))
-	var insight := "Towers reset. Your gear and upgrades carry over."
+	var insight := "Towers reset. Modules and number upgrades carry over."
 	if run.modern:
 		if run.wave_leaks.get("boss",0) > 0: insight = "The boss broke through. Try Strongest targeting on a tower by the entrance."
 		elif run.wave_leaks.get("runner",0) > 0: insight = "A runner got through. Try Frost near the last bend."
 		elif run.wave_damage > 0: insight = "Try spreading your modules across the route."
-		elif run.round_no == 1: insight = "Your first wave is secure. Your gear and upgrades carry over."
+		elif run.round_no == 1: insight = "Your first wave is secure. Modules and number upgrades carry over."
 	box.add_child(label(insight,17,MUTED))
 	var go := button("Play round %d" % (run.round_no+1),_play_next_round,true)
 	go.set_meta("menu_height",56)
@@ -2457,13 +2469,13 @@ func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> vo
 	var options := HBoxContainer.new()
 	options.add_theme_constant_override("separation",8)
 	box.add_child(options)
-	for entry in [["Chests (%d)" % run.chests.size(), "loot"],["Camp","camp"]]:
+	for entry in [["Chests  ·  %d ready" % int(run.chest_open_plan().count), "loot"],["Camp  ·  Upgrades","camp"]]:
 		var action := button(entry[0],_open_management.bind(entry[1]))
 		action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		options.add_child(action)
 	if run.mode == "campaign":
 		box.add_child(button("Adjust difficulty   ·   %s / %s" % [puzzle_choice.capitalize(),combat_choice.capitalize()],_adjust_round))
-	box.add_child(label(reward if not reward.is_empty() else "Unopened chests stay with you.",15,MUTED))
+	box.add_child(label(reward if not reward.is_empty() else "Fragments open chests. Credits buy upgrades. Both carry over.",15,MUTED))
 	box.add_child(button("Inspect board",_close_overlay))
 	go.grab_focus()
 	if return_to_adjust: _focus_menu_button("Adjust difficulty")
@@ -2571,7 +2583,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE:
 			if camera_mode: _set_camera_mode(false)
 			elif menu_open: _close_overlay()
-			elif dock.is_open(): dock.close_panel()
+			elif dock.is_open():
+				if not dock.controller_back(): dock.close_panel()
 			else: _show_menu(false)
 			return
 		if menu_open: return
@@ -2792,7 +2805,7 @@ func _controller_action(action: String) -> void:
 		if action == "confirm": _controller_confirm_ui()
 		elif action == "cancel": _close_overlay()
 		return
-	if dock.controller_workshop_cell >= 0 and not dock.validate_controller_context() and action in ["confirm","previous","next"]: return
+	if dock.controller_workshop_cell >= 0 and not dock.validate_controller_context() and action in ["confirm","previous","next","advance"]: return
 	# Validate before dispatch too: a solve timeout must not leave a stale picker.
 	if _controller_number_cell >= 0:
 		_refresh()
@@ -2857,6 +2870,14 @@ func _controller_action(action: String) -> void:
 	if dock.is_open():
 		if action == "confirm": _controller_confirm_ui()
 		elif action == "advance" and dock.current_panel == "bag" and dock.has_selected_modules(): dock.install_selected_modules()
+		elif action == "advance" and dock.current_panel == "tower" and dock.selected_cell == selected_cell and run.towers.has(selected_cell) and run.phase in ["solve","prep","battle"]:
+			# Reuse the guarded button. One press upgrades the selected tower only,
+			# even when the cursor is on a family upgrade or a filled socket.
+			for candidate in dock._shell.find_children("*","Button",true,false):
+				if candidate.get_meta("focus_id","") != "upgrade:tower" or not candidate.is_visible_in_tree(): continue
+				if candidate.disabled: _toast("Need %d more credits for this tower." % maxi(0,run.upgrade_cost(selected_cell)-run.credits),false)
+				else: candidate.pressed.emit()
+				break
 		elif action in ["previous","next"] and dock.controller_context_active(): _cycle_upgrade_tower(-1 if action == "previous" else 1)
 		elif action in ["previous","next"] and dock.current_panel == "tower": _cycle_tower(-1 if action == "previous" else 1)
 		elif action in ["previous","next"]: dock.cycle_panel(-1 if action == "previous" else 1)
@@ -2872,8 +2893,12 @@ func _controller_action(action: String) -> void:
 			world.set_selected(selected_cell,selected_number)
 			_refresh()
 		"confirm":
-			if _tower_navigation_active() and not run.towers.has(selected_cell): _move_tower_selection(Vector2i.RIGHT)
-			elif selected_cell < 0: _select(40,false,false)
+			if _tower_navigation_active() and not run.towers.has(selected_cell):
+				_move_tower_selection(Vector2i.RIGHT)
+				# A can open the workshop on the first press. A loose module in
+				# hand must still wait for a deliberate second press to install.
+				if not armed_item.is_empty() or not run.towers.has(selected_cell): return
+			if selected_cell < 0: _select(40,false,false)
 			elif run.board[selected_cell] == 0 and _number_placement_allowed(): _open_controller_numbers(selected_cell)
 			elif run.towers.has(selected_cell) and armed_item.is_empty() and run._gear_phase():
 				selected_number = int(run.towers[selected_cell].number)

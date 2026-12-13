@@ -133,7 +133,7 @@ func exercise() -> void:
 	phase("prep")
 	await assert_tower_navigation(cells, "Prepare")
 	var puzzle_before: Array = scene.run.board.duplicate()
-	for entry in [["Manage gear", "bag"], ["Chests / Open all", "loot"], ["Camp / Salvage slots", "camp"]]:
+	for entry in [["Modules and boosts", "bag"], ["Chests · spend fragments", "loot"], ["Camp · run upgrades", "camp"]]:
 		await pad(JOY_BUTTON_START)
 		check(scene.menu_open, "Start opens the management menu")
 		if entry[1] == "bag": await capture("start-menu")
@@ -141,7 +141,7 @@ func exercise() -> void:
 		check(not scene.menu_open and scene.dock.is_open() and scene.dock.current_panel == entry[1], "A opens " + entry[1] + " without using a cursor")
 		if entry[1] == "camp":
 			await pad(JOY_BUTTON_START)
-			await activate_menu("Camp / Salvage slots")
+			await activate_menu("Camp · run upgrades")
 			check(not scene.menu_open and scene.dock.is_open() and scene.dock.current_panel == "camp", "Start from Camp then choosing Camp keeps the requested panel open")
 		await pad(JOY_BUTTON_B)
 		check(not scene.dock.is_open(), "B returns to the board from " + entry[1])

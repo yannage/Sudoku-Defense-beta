@@ -203,15 +203,24 @@ func exercise() -> void:
 	var sealed: int = scene.run.chests.size()
 	var legendary_button := by_id("chest:" + str(legendary.id))
 	check(is_instance_valid(legendary_button) and not legendary_button.disabled,"Earned legendary chest itself is tappable")
+	# B closes an opening in progress, while B after the reveal returns to
+	# the chest list. Keep just that transition pending while the actual
+	# double tap and controller events travel through the input pipeline.
+	table.changed.connect(func(_result):
+		if table.opening and is_instance_valid(table._sequence): table._sequence.pause()
+	, CONNECT_ONE_SHOT)
 	if is_instance_valid(legendary_button):
 		var spot := center(legendary_button)
 		await tap(spot)
 		await tap(spot)
 	check(scene.run.fragments == fragments-int(legendary.cost),"Repeated chest taps charge fragments exactly once")
 	check(scene.run.items.size() == items+3 and scene.run.chests.size() == sealed-1,"Legendary opening grants all three items exactly once")
+	check(table.opening,"Second tap leaves the first opening in progress")
 	await pad(JOY_BUTTON_B)
 	check(not scene.dock.is_open(),"Controller B can leave during the opening animation")
+	if is_instance_valid(table._sequence): table._sequence.play()
 	await create_timer(0.85).timeout
+	check(not table.opening,"Leaving the dock allows the pending reveal to finish")
 	await open_loot()
 	check(scene.dock._loot_table == table,"Closing and reopening preserves the same loot presentation")
 	check(scene.run.items.size() == items+3 and scene.run.fragments == fragments-int(legendary.cost),"Reopening the presentation never grants or charges again")
@@ -319,7 +328,7 @@ func gear_checks() -> void:
 	item = scene.run.items[0]
 	inventory_before = scene.run.items.size()
 	await tap_id("item:" + str(item.id))
-	check(not scene.dock.has_selected_modules() and by_id("attach:selected").disabled,"A full tower prevents another module selection")
+	check(not scene.dock.has_selected_modules() and by_id("attach:selected") == null and is_instance_valid(by_id("attach:manage")),"Full towers offer swapping instead of another install")
 	check(scene.run.towers[tower_cells[0]].attachments.size() == 5 and scene.run.items.size() == inventory_before,"A full target never consumes a sixth module")
 	await pad(JOY_BUTTON_B)
 	await pad(JOY_BUTTON_B)

@@ -10,67 +10,128 @@ var armed: bool = false
 const EFFECT_NAMES: Dictionary = {"rapid":"Rapid fire", "electric":"Chain lightning", "frost":"Frost bolts", "blast":"Explosive bolts", "venom":"Poison bolts", "range":"Long range", "power":"Heavy bolts", "gravity":"Gravity pull", "nova":"Nova pulse", "overclock":"Fire-rate boost", "overcharge":"Damage boost", "freeze":"Slow field", "repair":"Core repair"}
 var tile_mode: bool = false
 
+# Boosts are spent once. Give them a corked bottle silhouette instead of
+# the reusable module's three-pin base, even when both effects are blue.
+class BoostIcon extends Icon:
+	func _draw() -> void:
+		var unit := minf(size.x, size.y) / 48.0
+		if unit <= 0: return
+		draw_set_transform(size * 0.5, 0, Vector2.ONE * unit)
+		var glass := Color("9bced6")
+		_cube(Vector2(0, 15), 11, 3, glass.darkened(.46))
+		_cube(Vector2(0, 12), 13, 14, tint)
+		_cube(Vector2(0, -2), 13, 3, glass)
+		_cube(Vector2(0, -5), 6, 7, glass.darkened(.18))
+		_cube(Vector2(0, -12), 7, 3, Color("f9c27d"))
+		_cube(Vector2(0, -15), 5, 4, Color("ab7443"))
+		draw_rect(Rect2(-11, -1, 2, 8), Color(1,1,1,.65))
+		if kind == "repair":
+			draw_rect(Rect2(4, 5, 7, 3), Color.WHITE)
+			draw_rect(Rect2(6, 3, 3, 7), Color.WHITE)
+		else:
+			for p: Vector2 in [Vector2(8,3), Vector2(4,10), Vector2(-4,8)]:
+				_cube(p, 1.7, 2, tint.lightened(.64))
+
+
 func configure(data: Dictionary, is_armed: bool = false, controller_mode: bool = false, as_tile: bool = false, is_new: bool = false) -> void:
 	item = data
 	armed = is_armed
 	tile_mode = as_tile
 	set_meta("focus_id", "item:" + str(data.get("id", "")))
-	custom_minimum_size = Vector2(0, 174 if as_tile else 104)
+	custom_minimum_size = Vector2(0, 170 if as_tile else 104)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	focus_mode = Control.FOCUS_ALL
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	tooltip_text = str(item.get("name", "")) + "\n" + Loot.description(item)
+	var boost: bool = str(item.get("type","")) == "consumable"
+	var category := "Single-use boost" if boost else "Reusable tower module"
+	tooltip_text = str(item.get("name", "")) + "\n" + category + " · " + str(item.get("rarity", "common")).capitalize() + "\n" + Loot.description(item)
 	var rarity: String = str(item.get("rarity", "common"))
 	var color: Color = Loot.rarity_color(rarity)
+	var accent := Color("ffc184") if boost else Color("74e0c3")
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var style := StyleBoxFlat.new()
-		style.bg_color = Color("203d47") if armed else Color("102431")
-		if state == "hover": style.bg_color = Color("233e4b")
+		style.bg_color = Color("193f40") if armed else Color("102431")
+		if state == "hover": style.bg_color = style.bg_color.lightened(.08)
 		if state == "pressed": style.bg_color = Color("0b1c27")
 		if state == "focus": style.bg_color = Color.TRANSPARENT
-		style.border_color = color if armed or state == "focus" else Color(color, 0.40)
-		style.set_border_width_all(2 if armed or state == "focus" else 1)
+		style.border_color = accent if armed else Color(color, 0.42)
+		if state == "hover": style.border_color = accent.lightened(.3)
+		if state == "focus": style.border_color = Color("f1fffa")
+		style.set_border_width_all(3 if state == "focus" else (2 if armed else 1))
 		style.border_width_bottom = 2 if state == "pressed" else 4
 		style.set_corner_radius_all(5)
 		style.shadow_color = Color(0,0,0,0.30)
 		style.shadow_size = 1 if state in ["pressed","focus"] else 4
 		style.shadow_offset = Vector2(0,1 if state == "pressed" else 3)
 		add_theme_stylebox_override(state, style)
-	for child in get_children(): child.queue_free()
-	var layout: BoxContainer = VBoxContainer.new() if as_tile else HBoxContainer.new()
-	layout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	layout.offset_left = 9
-	layout.offset_right = -9
-	layout.offset_top = 8
-	layout.offset_bottom = -10
-	layout.add_theme_constant_override("separation", 3 if as_tile else 9)
-	layout.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(layout)
-	var icon: Control = Icon.new()
-	icon.kind = str(item.get("kind", "gear"))
-	icon.tint = Color(str(Loot.KIND_COLORS.get(icon.kind, "6ce3c5")))
-	icon.custom_minimum_size = Vector2(60, 62)
-	icon.size_flags_horizontal = Control.SIZE_EXPAND_FILL if as_tile else Control.SIZE_SHRINK_CENTER
-	layout.add_child(icon)
-	var box := VBoxContainer.new()
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 3)
-	layout.add_child(box)
-	var title := _text(effect_name(item), 14 if as_tile else 17, Color("eef8f4"))
-	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(title)
-	var detail := _text(_short_stat(item), 11 if as_tile else 13, Color("a9c0c7"))
-	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(detail)
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	var visual: Control = BoostIcon.new() if boost else Icon.new()
+	visual.kind = str(item.get("kind", "gear"))
+	visual.tint = Color(str(Loot.KIND_COLORS.get(visual.kind, "6ce3c5")))
+	visual.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	visual.custom_minimum_size = Vector2(47,47)
+	add_child(visual)
 	var action_hint: String = "A USE" if controller_mode else "USE"
-	if str(item.get("type", "")) != "consumable":
+	if not boost:
 		action_hint = "SELECTED" if armed else ("A SELECT" if controller_mode else "DRAG / TAP")
-	var tag := _text(("NEW · " if is_new else "") + rarity.to_upper() + ("  ·  " + action_hint if not as_tile else ""), 10, color)
-	box.add_child(tag)
 	if as_tile:
-		var action := _text(action_hint, 9, Color("83e7c1") if armed else Color("6c8792"))
-		box.add_child(action)
+		visual.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+		visual.position = Vector2((size.x - 47) * .5, 4)
+		visual.size = Vector2(47,47)
+		# Keep rows aligned between cards even when the stat wraps. The dock
+		# replaces the last label with the actual remapped button name.
+		_tile_line(effect_name(item), 15, Color("f1fbf7"), 51, 23)
+		var detail := _tile_line(_short_stat(item), 13, Color("c8dfeb"), 74, 46)
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		detail.add_theme_constant_override("line_spacing",0)
+		var tag := "One-use boost" if boost else rarity.capitalize() + " module"
+		_tile_line(tag, 12, color, 120, 23)
+		_tile_line(action_hint, 13, Color("082129") if armed else accent, 143, 23)
+		if is_new:
+			var badge := _text("NEW",11,Color("102431"))
+			badge.name = "NewBadge"
+			badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			badge.position = Vector2(6,7)
+			badge.size = Vector2(37,18)
+			var background := StyleBoxFlat.new()
+			background.set_content_margin_all(0)
+			background.bg_color = Color("ffda8d")
+			background.set_corner_radius_all(3)
+			badge.add_theme_stylebox_override("normal", background)
+			add_child(badge)
+	else:
+		visual.position = Vector2(8,22)
+		visual.size = Vector2(60,60)
+		var box := VBoxContainer.new()
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(box)
+		box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		box.offset_left = 76
+		box.offset_right = -9
+		box.offset_top = 8
+		box.offset_bottom = -10
+		box.add_child(_text(effect_name(item),17,Color("eef8f4")))
+		var detail := _text(_short_stat(item),13,Color("c8dfeb"))
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(detail)
+		box.add_child(_text(("NEW · " if is_new else "") + rarity.to_upper() + "  ·  " + action_hint, 12, color))
+	queue_redraw()
+
+func _tile_line(value: String, font_size: int, color: Color, top: int, height: int) -> Label:
+	var label := _text(value,font_size,color)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.clip_text = true
+	add_child(label)
+	label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	label.offset_top = top
+	label.offset_bottom = top + height
+	label.offset_left = 5
+	label.offset_right = -5
+	return label
 
 func _text(value: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()
@@ -103,13 +164,20 @@ func _get_drag_data(_at_position: Vector2) -> Variant:
 func _draw() -> void:
 	if item.is_empty(): return
 	var color: Color = Loot.rarity_color(str(item.get("rarity", "common")))
-	# Small lit rails and recessed contacts give modules a physical silhouette
-	# without moving their touch/drag hit areas during hover or selection.
-	draw_line(Vector2(12,3),Vector2(minf(40,size.x-12),3),Color(color,0.85),2.0,true)
-	draw_line(Vector2(44,3),Vector2(maxf(44,size.x-12),3),Color(color,0.15),1.0,true)
+	var accent := Color("ffc184") if item.get("type") == "consumable" else Color("74e0c3")
+	if not tile_mode:
+		draw_rect(Rect2(3,7,3,size.y-14),color)
+		return
+	# Color and shape both communicate the selection. Keyboard focus always
+	# uses the same bright outline, independent of rarity or selected state.
+	var center := Vector2(roundf(size.x*.5),27)
+	draw_circle(center,26,Color(color,.065))
+	for i in Loot.rarity_index(str(item.get("rarity","common"))) + 1:
+		draw_rect(Rect2(size.x - 12, 10 + 6*i, 5, 4), color)
+	draw_rect(Rect2(4,143,size.x - 8,23), accent if armed else Color(accent,.10))
 	if armed:
-		var p := Vector2(size.x-12,12)
-		draw_colored_polygon(PackedVector2Array([p+Vector2(0,-4),p+Vector2(4,0),p+Vector2(0,4),p+Vector2(-4,0)]),color)
+		var p := Vector2(size.x-15,48)
+		draw_polyline(PackedVector2Array([p+Vector2(-6,-1),p+Vector2(-2,3),p+Vector2(5,-5)]),accent,3)
 
 static func _short_stat(data: Dictionary) -> String:
 	var p: float = float(data.get("power", 1.0))
@@ -118,7 +186,7 @@ static func _short_stat(data: Dictionary) -> String:
 		"electric": return "Chain to %d more targets" % mini(7, 1 + floori(p))
 		"frost": return "%d%% slow · 2 sec" % roundi(minf(70, p * 18))
 		"blast": return "%d%% bolt damage as splash" % roundi(minf(300, p * 35))
-		"venom": return "%d%% bolt damage / sec · 3 sec" % roundi(p * 30)
+		"venom": return "%d%% bolt damage/s for 3s" % roundi(p * 30)
 		"range": return "+%.2f cells of range" % (p * 0.28)
 		"power": return "+%d%% bolt damage" % roundi(p * 25)
 		"gravity": return "Pull back %.2f cells" % minf(0.8, p * 0.14)

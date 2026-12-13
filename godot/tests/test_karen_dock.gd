@@ -85,6 +85,8 @@ func exercise() -> void:
 	check(run.towers[cell].attachments.size() == 1 and run.towers[cell].attachments[0].id == 5015, "Choosing a module fills one socket without dragging")
 	check(dock.current_panel == "tower" and dock.selected_cell == cell, "The fitted module appears on the originating tower")
 	await press("slot:0")
+	check(run.towers[cell].attachments.size() == 1,"Inspecting a fitted module preserves it")
+	await press("upgrade:remove")
 	check(run.towers[cell].attachments.is_empty() and run.items.size() == 16, "Selecting the fitted module returns it to inventory")
 	await press("tab:bag")
 	await press("item:5000")
@@ -132,37 +134,41 @@ func exercise() -> void:
 	dock.navigate_focus(Vector2i.UP)
 	await frames()
 	check(focused_id() == "bag:reserves", "D-pad returns from footer to the last content row")
-	# Long camp list must follow one row at a time, then reverse the same path.
+	# Guaranteed upgrades precede the optional, separate spin page.
 	run.phase = "loot"
 	run.credits = 1000
-	dock._show_odds = true
 	dock.open_panel("camp", cell)
 	await frames(6)
-	check(focused_id() == "slot:spin", "Camp opens on usable slots before upgrades")
-	await capture("camp-slots")
+	check(focused_id() == "passive:power", "Camp opens on run upgrades")
+	check(by_id("slot:spin") == null, "Selecting Camp cannot accidentally spin")
+	await capture("camp-upgrades")
 	var path: Array[String] = [focused_id()]
-	for i in range(4):
+	for i in range(3):
 		dock.navigate_focus(Vector2i.DOWN)
 		await frames()
 		path.append(focused_id())
 		var focused: Control = root.gui_get_focus_owner()
 		check(dock._scroll.get_global_rect().grow(2).encloses(focused.get_global_rect()), "Navigating down scrolls focus into view")
-	check(path == ["slot:spin", "slot:odds", "passive:power", "passive:salvage", "passive:vitality"], "Camp visits each row without jumping")
-	for i in range(3, -1, -1):
+	check(path == ["passive:power", "passive:salvage", "passive:vitality", "slot:open"], "Camp visits each row without jumping")
+	for i in range(2, -1, -1):
 		dock.navigate_focus(Vector2i.UP)
 		await frames()
 		check(focused_id() == path[i], "Reversing camp navigation returns to adjacent row")
+	await press("slot:open")
+	check(focused_id() == "slot:odds" and run.credits == 1000,"Opening Lucky Spin does not spend credits")
+	await capture("camp-slots")
 	await press("slot:spin")
-	check(not dock._slot_result.is_empty(), "Affordable salvage spin works through its button")
+	check(not dock._slot_result.is_empty(), "Affordable spin works through its button")
+	await press("slot:again")
 	run.phase = "prep"
 	dock.refresh()
 	await frames()
-	check(by_id("slot:spin").disabled, "Slots remain closed before wave ends")
+	check(by_id("slot:spin").disabled, "Spins remain closed before wave ends")
 	run.phase = "loot"
 	run.credits = 9
 	dock.refresh()
 	await frames()
-	check(by_id("slot:spin").disabled, "Unaffordable slot action remains disabled")
+	check(by_id("slot:spin").disabled, "Unaffordable spin remains disabled")
 	print("KAREN_DOCK_CHECKS=%d FAILURES=%d" % [checks, failures])
 	dock.queue_free()
 	await frames(2)

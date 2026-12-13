@@ -267,6 +267,10 @@ def main() -> None:
             ("test_bloom_controls.gd", "BLOOM_CONTROLS_PASS"),
             ("test_campaign_menus.gd", "CAMPAIGN_MENUS_PASS"),
             ("test_gear_plan.gd", "GEAR_PLAN_PASS"),
+            ("test_tower_workshop.gd", "TOWER_WORKSHOP_PASS"),
+            ("test_workshop_flow.gd", "WORKSHOP_FLOW_PASS"),
+            ("test_camp_navigation.gd", "CAMP_NAVIGATION_PASS"),
+            ("test_module_cards.gd", "MODULE_CARDS_PASS"),
         ]:
             run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/" + script] + flags, logs / f"{renderer}-{script.removesuffix('.gd')}.log", expected=marker)
         run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_platform_ui.gd"] + flags, logs / f"{renderer}-platform-ui-tests.log", expected="PLATFORM_UI_PASS")

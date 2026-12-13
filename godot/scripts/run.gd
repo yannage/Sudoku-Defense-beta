@@ -524,7 +524,7 @@ func next_round(options: Dictionary = {}) -> Dictionary:
 	combat_difficulty = next_combat
 	round_no += 1
 	_new_board()
-	return _ok("Round %d. Equipped modules returned to Gear." % round_no)
+	return _ok("Round %d. Equipped modules returned to your inventory." % round_no)
 
 func buy_seed(number: int) -> Dictionary:
 	if not ["solve","prep","battle","loot"].has(phase): return _fail("Start a new run to buy seeds.")
@@ -601,7 +601,7 @@ func equip_item(cell: int, item_id: Variant) -> Dictionary:
 	if not _gear_phase(): return _fail("Equip modules during an active run.")
 	if not towers.has(cell): return _fail("Choose a planted tower.",cell)
 	var index: int = _item_index(item_id)
-	if index < 0 or str(items[index].type) != "attachment": return _fail("Choose a module from Gear.")
+	if index < 0 or str(items[index].type) != "attachment": return _fail("Choose a module from your inventory.")
 	if towers[cell].attachments.size() >= 5: return _fail("All five slots are full. Remove a module first.",cell)
 	var item: Dictionary = items[index]
 	items.remove_at(index)
@@ -625,7 +625,7 @@ func equip_items(cell: int, item_ids: Array) -> Dictionary:
 	for item_id in item_ids:
 		var index: int = _item_index(item_id)
 		if index < 0 or str(items[index].type) != "attachment":
-			return _fail("A selected module is no longer in Gear. Choose your modules again.",cell)
+			return _fail("A selected module is no longer in your inventory. Choose your modules again.",cell)
 		var id: int = int(items[index].id)
 		if seen.has(id): return _fail("Select each module only once.",cell)
 		seen[id] = true
@@ -645,7 +645,7 @@ func unequip_item(cell: int, slot: int) -> Dictionary:
 	towers[cell].attachments.remove_at(slot)
 	items.append(item)
 	_emit("equip", {"cell":cell,"pos":cell_position(cell),"text":"Module returned","color":Color(str(item.color))})
-	return _ok("Module returned to Gear.",{"item":item})
+	return _ok("Module returned to your inventory.",{"item":item})
 
 func move_attachment(source: int, slot: int, target: int) -> Dictionary:
 	if not _gear_phase(): return _fail("Move equipment during an active run.")
@@ -664,7 +664,7 @@ func swap_attachment(cell: int, slot: int, item_id: Variant) -> Dictionary:
 	if not _gear_phase(): return _fail("Swap equipment during an active run.")
 	if not towers.has(cell) or slot < 0 or slot >= towers[cell].attachments.size(): return _fail("Choose an occupied module slot.")
 	var index: int = _item_index(item_id)
-	if index < 0 or str(items[index].type) != "attachment": return _fail("Choose a module from Gear.")
+	if index < 0 or str(items[index].type) != "attachment": return _fail("Choose a module from your inventory.")
 	var old: Dictionary = towers[cell].attachments[slot]
 	var item: Dictionary = items[index]
 	towers[cell].attachments[slot] = item
@@ -672,7 +672,7 @@ func swap_attachment(cell: int, slot: int, item_id: Variant) -> Dictionary:
 	AchievementFacts.count(achievement_stats,"module_swaps")
 	_achievement_modules(cell)
 	_emit("equip", {"cell":cell,"slot":slot,"pos":cell_position(cell),"kind":item.kind,"color":Color(str(item.color)),"text":"Module swapped"})
-	return _ok("Module swapped. The previous module is back in Gear.")
+	return _ok("Module swapped. The previous module is back in your inventory.")
 
 func _item_index(item_id: Variant) -> int:
 	for i in range(items.size()):
@@ -686,7 +686,7 @@ func _has_effect(kind: String) -> bool:
 
 func use_item(item_id: Variant) -> Dictionary:
 	var index: int = _item_index(item_id)
-	if index < 0 or str(items[index].type) != "consumable": return _fail("Choose a single-use boost from Gear.")
+	if index < 0 or str(items[index].type) != "consumable": return _fail("Choose a single-use boost from your inventory.")
 	var item: Dictionary = items[index]
 	var kind: String = str(item.kind)
 	if kind == "repair":
@@ -773,7 +773,7 @@ func open_all_chests() -> Dictionary:
 		var result: Dictionary = open_chest(id)
 		rewards.append_array(result.rewards)
 		if Loot.rarity_index(str(result.rarity)) > Loot.rarity_index(rarity): rarity = str(result.rarity)
-	var message: String = "%d chest%s opened · %d item%s added to Gear." % [int(plan.count),"s" if int(plan.count) != 1 else "",rewards.size(),"s" if rewards.size() != 1 else ""]
+	var message: String = "%d chest%s opened · %d item%s added to your inventory." % [int(plan.count),"s" if int(plan.count) != 1 else "",rewards.size(),"s" if rewards.size() != 1 else ""]
 	if not chests.is_empty(): message += " %d waiting for fragments." % chests.size()
 	return _ok(message,{"rewards":rewards,"opened_ids":plan.ids,"opened_count":int(plan.count),"spent_fragments":int(plan.cost),"remaining_count":chests.size(),"rarity":rarity})
 
@@ -807,7 +807,7 @@ func buy_passive(kind: String) -> Dictionary:
 	return _ok("%s upgraded for this run." % kind.capitalize(),{"cost":cost})
 
 func spin_slots() -> Dictionary:
-	if phase != "loot": return _fail("The slot machine opens between rounds.")
+	if phase != "loot": return _fail("Lucky Spin opens between rounds.")
 	if credits < Loot.SLOT_COST: return _fail("A spin costs 10 credits.")
 	var result: Dictionary = Loot.roll_slots(rng)
 	credits -= Loot.SLOT_COST

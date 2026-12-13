@@ -59,8 +59,8 @@ func _show_pause_menu() -> void:
 	box.add_child(resume)
 	if run.phase in ["solve","prep"]:
 		box.add_child(button("Wave intel",_show_wave_intel))
-	box.add_child(button("Manage gear",func(): _open_management("bag")))
-	box.add_child(button("Open chests",func(): _open_management("loot")))
+	box.add_child(button("Modules and boosts",func(): _open_management("bag")))
+	box.add_child(button("Chests · spend fragments",func(): _open_management("loot")))
 	box.add_child(button("Settings",_show_settings.bind(false)))
 	box.add_child(button("Return to demo menu",_leave_round))
 	box.add_child(button("Quit demo",_request_quit))
