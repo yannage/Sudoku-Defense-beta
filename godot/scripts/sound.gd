@@ -1,8 +1,9 @@
 class_name DefenseSound
 extends Node
 ## Original, softly mixed garden-tech sounds. No external music or audio middleware.
-## Add this node to the tree; play_event(), click() and set_muted() are the public API.
+## Use play_event() for one-shots, sync_wild() for the real-time score.
 
+const WildScore = preload("res://scripts/wild_score.gd")
 const AUDIO_ROOT: String = "res://assets/audio/"
 const VOICE_COUNT: int = 14
 const SHOT_INTERVAL: float = 0.075
@@ -17,6 +18,7 @@ var effects_volume: float = 1.0
 var _clips: Dictionary = {}
 var _voices: Array[AudioStreamPlayer] = []
 var _music: AudioStreamPlayer
+var _score: WildScore
 var _initialized: bool = false
 var _headless: bool = false
 var _has_interaction: bool = false
@@ -28,6 +30,9 @@ var _last_jump := -100.0
 var _last_crack := -100.0
 var _last_solve := -100.0
 var _last_bloom := -100.0
+var _last_warning := -100.0
+var _last_cast := -100.0
+var _last_leak := -100.0
 
 func _ready() -> void:
 	setup()
@@ -62,6 +67,15 @@ func setup() -> void:
 		loop_stream.loop_begin = 0
 		loop_stream.loop_end = int(loop_stream.get_length() * float(loop_stream.mix_rate))
 		_music.stream = loop_stream
+		_score = WildScore.new()
+		_score.name = "WildGrowthScore"
+		add_child(_score)
+		_update_music()
+
+func sync_wild(run, dt: float, paused: bool = false) -> void:
+	if _score == null: return
+	var clock := _music.get_playback_position() if _music.playing and not _music.stream_paused else -1.0
+	_score.sync(run, dt, paused, clock)
 
 func click() -> void:
 	_begin_interaction()
@@ -108,6 +122,7 @@ func _update_music() -> void:
 		var silent := muted or not music_enabled or level <= 0.0
 		_music.volume_db = -18.0 + linear_to_db(maxf(level, 0.0001))
 		_music.stream_paused = silent
+		if _score != null: _score.set_mix(0.0 if silent else level)
 		if not silent and _has_interaction and _music.stream != null and not _music.playing:
 			_music.play()
 
@@ -133,6 +148,22 @@ func play_event(event: Dictionary) -> void:
 			if now - _last_jump < 0.09: return
 			_last_jump = now
 			_play("jump",-6.0)
+		"boss_warn":
+			# One distinctive warning per ability, ahead of the visual attack.
+			if now-_last_warning < 0.18: return
+			_last_warning = now
+			var cue: String = str(event.get("ability",""))
+			var tone: float = {"dig":0.75, "spores":1.25, "armor":0.89, "vine":1.0}.get(cue, 1.0)
+			if not _clips.has("warning"): _clips.warning = _garden_cue("warning")
+			_play("warning", -5.0, tone)
+		"boss_cast":
+			if now-_last_cast < 0.18: return
+			_last_cast = now
+			match event.get("ability",""):
+				"dig": _play("blast",-3.0,0.52)
+				"spores": _play("plant",-4.0,1.25)
+				"armor": _play("crack",-8.0,0.64)
+				"vine": _play("equip",-4.0,0.64)
 		"spawn":
 			if event.get("kind") == "boss": _play("blast",-7.0,0.58)
 		"plant", "seed":
@@ -141,7 +172,7 @@ func play_event(event: Dictionary) -> void:
 			var pitch: float = pow(2.0, float([0, 2, 4, 7, 9][posmod(number - 1, 5)]) / 24.0)
 			_play("illegal" if bool(event.get("illegal", false)) else "plant", -3.0, pitch)
 		"shot":
-			if now - _last_shot < SHOT_INTERVAL or now - _last_bloom < 0.13:
+			if now - _last_shot < SHOT_INTERVAL or now - _last_bloom < 0.13 or now - _last_warning < 0.15:
 				return
 			_last_shot = now
 			var kind: String = str(event.get("kind", ""))
@@ -162,9 +193,12 @@ func play_event(event: Dictionary) -> void:
 				_last_hit = now
 				_play("blast", -12.0, 0.9, false)
 		"leak":
+			if now-_last_leak < 0.085: return
+			_last_leak = now
 			_play("leak", -4.0)
 		"phase":
 			var phase: String = str(event.get("phase", event.get("text", ""))).to_lower()
+			if phase == "battle": _begin_interaction()
 			if phase == "prep" and now - _last_solve < 0.65: return
 			_play("victory" if phase == "won" else "loot" if phase == "loot" else "phase", -4.5)
 		"loot", "chest_drop", "chestDrop":
@@ -220,7 +254,7 @@ func _play(clip_name: String, gain_db: float = -6.0, pitch: float = 1.0, importa
 # cadence for a complete grid. Sound generation never advances the run RNG.
 static func _garden_cue(cue: String) -> AudioStreamWAV:
 	const RATE := 16000
-	var length: float = {"bloom":0.62,"jump":0.22,"crack":0.14,"solved":0.84}[cue]
+	var length: float = {"bloom":0.62,"jump":0.22,"crack":0.14,"solved":0.84,"warning":0.25}[cue]
 	var data := PackedByteArray()
 	var size := roundi(length*RATE)
 	data.resize(size*2)
@@ -240,6 +274,12 @@ static func _garden_cue(cue: String) -> AudioStreamWAV:
 					if age > 0:
 						var hz := 392.0 if j == 0 else 587.33
 						value += 0.22*sin(TAU*hz*age)*smoothstep(0.0,0.009,age)*exp(-9.0*age)
+			"warning":
+				# Two short horn calls. A different contour from the sliding blink.
+				var age := t if t < 0.11 else t-0.11
+				var phase := TAU*age*(293.66 if t < 0.11 else 440.0)
+				value = (0.25*sin(phase)+0.15*sin(2.0*phase)+0.07*sin(3.0*phase))
+				value *= smoothstep(0.0,0.008,age)*smoothstep(0.0,0.045,0.11-age)
 			"jump":
 				value = (0.34*sin(TAU*t*(1280.0-2310.0*t))+0.12*sin(TAU*t*(650.0-930.0*t)))*exp(-10.0*t)
 			"crack":

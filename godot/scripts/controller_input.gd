@@ -66,6 +66,12 @@ func _binding_action(token: String) -> String:
 		if bindings[action] == token: return action
 	return ""
 
+# Pointer mode is cleared when a face button takes focus. Use physical
+# held state for a chord so the modifier survives that transition.
+func modifier_held() -> bool:
+	var key := str(active_device) + str(bindings.precision)
+	return _input_available() and not capturing and not settings_mode and _held.has(key) and not _blocked.has(key)
+
 func _dispatch_binding(token: String, pressed: bool, device: int) -> void:
 	var action := _binding_action(token)
 	if action in ["click","drag","precision"]:
@@ -114,6 +120,7 @@ func _input_available() -> bool:
 func set_overlay_active(active: bool) -> void:
 	_overlay_active = active
 	if active:
+		_blocked = _held.duplicate()
 		cancel_capture()
 		reset_navigation()
 		reset_pointer()
@@ -125,6 +132,7 @@ func _ready() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_blocked = _held.duplicate()
 		_window_focused = false
 		cancel_capture()
 		reset_navigation()

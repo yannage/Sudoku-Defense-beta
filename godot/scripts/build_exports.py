@@ -242,6 +242,13 @@ def main() -> None:
         for script, marker in [("test_deck_focus.gd", "DECK_FOCUS_PASS"), ("test_tower_aim.gd", "TOWER_AIM_PASS"), ("test_keyboard_number_entry.gd", "KEYBOARD_NUMBER_ENTRY_PASS")]:
             run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/" + script] + flags,
                 logs / f"{renderer}-{script.removesuffix('.gd')}.log", expected=marker)
+    for case, expected in [
+        ("bloom_formations", "BLOOM_FORMATIONS_PASS"), ("wild_bosses", "WILD_BOSSES:"),
+        ("garden_biomes", "GARDEN_BIOMES:"), ("wild_art", "WILD_ART:"),
+        ("wild_score", "WILD_SCORE_PASS"),
+    ]:
+        run([args.godot, "--headless", "--path", str(PROJECT), "--script", f"res://tests/test_{case}.gd"],
+            logs / f"{case}.log", expected=expected)
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_run.gd"], logs / "simulation-tests.log", expected="PASS:")
     run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_sudoku.gd"], logs / "sudoku-tests.log", expected="SUDOKU_PASS")
     for script, marker in [
@@ -265,6 +272,7 @@ def main() -> None:
         run([args.godot, "--headless", "--path", str(PROJECT), "--script", "res://tests/test_hud_polish.gd"] + flags, logs / f"{renderer}-hud-polish-tests.log", expected="HUD_POLISH_PASS")
         for script, marker in [
             ("test_bloom_controls.gd", "BLOOM_CONTROLS_PASS"),
+            ("test_wild_growth.gd", "WILD_GROWTH_PASS"),
             ("test_campaign_menus.gd", "CAMPAIGN_MENUS_PASS"),
             ("test_gear_plan.gd", "GEAR_PLAN_PASS"),
             ("test_tower_workshop.gd", "TOWER_WORKSHOP_PASS"),

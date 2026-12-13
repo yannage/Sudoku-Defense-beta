@@ -1,6 +1,7 @@
 class_name DefenseRun
 extends RefCounted
 
+const WildBoss = preload("res://scripts/wild_boss.gd")
 const Sudoku = preload("res://scripts/sudoku.gd")
 const Loot = preload("res://scripts/loot.gd")
 const AchievementFacts = preload("res://scripts/achievement_facts.gd")
@@ -95,7 +96,15 @@ const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
 # Version the whole campaign, not just the current formation. An existing
 # 0.3.39 save keeps its original income, speed, targeting and rewards.
 var modern := true
+# One optional rush per Prepare. Medals only decorate this run.
+var overgrowth := false
+var wild_medals := 0
+var wild_best := 0
 var gear_presets: Dictionary = {}
+# All three formations use nine cells and share a single charge. Keep the
+# existing 0..8 save index for the selected box, row or column.
+enum BloomShape { BOX, ROW, COLUMN }
+var bloom_shape: int = BloomShape.BOX
 var bloom_box := -1
 var bloom_used := false
 var bloom_hits := 0
@@ -103,6 +112,10 @@ var bloom_remaining := 0.0
 var wave_damage := 0
 var wave_leaks: Dictionary = {}
 const BLOOM_TIME := 2.0
+const BLOOM_DURATION := [BLOOM_TIME, 1.35, 1.5]
+const BLOOM_DAMAGE := [0.85, 1.12, 0.55]
+const BLOOM_SPEED := [0.40, 0.80, 0.28]
+const BLOOM_EXTENTS := [Vector2(1.5,1.5), Vector2(4.5,0.5), Vector2(0.5,4.5)]
 const BLOOM_COLOR := Color("83e7c1")
 const VOLLEY_WINDOW := 0.48
 const SHARED_HIT_FACTOR := 0.32
@@ -150,6 +163,8 @@ var _events: Array[Dictionary] = []
 var _route_distances: Array[float] = []
 var _spawn_clock: float = 0.0
 var _battle_plan_version: int = 0
+var _wild_boss := false
+var boss_adds := 0
 var _settled: bool = false
 var _rewarded_units: Array[String] = []
 var _locked_puzzle: String = "easy"
@@ -267,6 +282,8 @@ func retry_options() -> Dictionary:
 
 func new_run(run_seed: int, options: Dictionary = {}) -> void:
 	modern = true
+	wild_medals = 0
+	wild_best = 0
 	gear_presets = {}
 	seed_value = run_seed
 	rng.seed = run_seed
@@ -311,6 +328,8 @@ func _id() -> int:
 	return result
 
 func _new_board() -> void:
+	overgrowth = false
+	bloom_shape = BloomShape.BOX
 	bloom_box = -1
 	bloom_used = false
 	bloom_hits = 0
@@ -335,6 +354,8 @@ func _new_board() -> void:
 	spawned = 0
 	spawn_total = 0
 	_battle_plan_version = 0
+	_wild_boss = false
+	boss_adds = 0
 	battle_time = 0.0
 	_settled = false
 	_build_route()
@@ -483,6 +504,18 @@ func hint(cell: int = -1) -> Dictionary:
 	result.number = solution[cell]
 	return result
 
+func toggle_overgrowth() -> bool:
+	if not modern or phase != "prep": return false
+	overgrowth = not overgrowth
+	return true
+
+func wild_tier() -> int:
+	if not overgrowth or phase not in ["loot","won"]: return 0
+	return 3 if wave_damage == 0 else (2 if wave_damage <= 3 else 1)
+
+func wild_rating() -> String:
+	return ["","Bronze Bloom","Silver Bloom","Gold Bloom"][wild_tier()]
+
 func advance_phase() -> Dictionary:
 	if phase == "solve":
 		var expired := solve_pace == "timed" and timer <= 0.000001
@@ -498,6 +531,7 @@ func advance_phase() -> Dictionary:
 		spawned = 0
 		spawn_total = int(wave_stats().count)
 		_battle_plan_version = _upcoming_plan_version(spawn_total)
+		_wild_boss = modern and round_no % 5 == 0
 		_spawn_clock = 0.35 if modern else 0.6
 		if modern:
 			if not bloom_boxes().has(bloom_box): _recommend_bloom()
@@ -506,8 +540,8 @@ func advance_phase() -> Dictionary:
 			for tower: Dictionary in towers.values(): tower.growth = 1.0
 		battle_time = 0.0
 		enemies.clear()
-		_emit("phase", {"phase":phase,"text":"DEFEND THE GRID","color":Color("ffae68")})
-		return _ok("Wave launched. Use reserve seeds for extra towers.")
+		_emit("phase", {"phase":phase,"text":"OVERGROWTH" if overgrowth else "DEFEND THE GRID","color":Color("ffae68")})
+		return _ok("Overgrowth! Each leak costs one extra core point." if overgrowth else "Wave launched. Use reserve seeds for extra towers.")
 	if phase == "loot": return next_round()
 	return _fail("Finish the current wave first.")
 
@@ -865,39 +899,73 @@ func position_on_route(progress: float) -> Vector2:
 	var span: float = _route_distances[index] - _route_distances[index-1]
 	return route[index-1].lerp(route[index],(distance-_route_distances[index-1]) / span if span > 0.0 else 0.0)
 
-# The gold path runs on tile boundaries, so adjacent boxes can both cover
-# the same edge. Require a real stretch of the lane, not a corner touch.
+func display_position(enemy: Dictionary) -> Vector2:
+	var pos: Vector2 = enemy.pos
+	if not overgrowth or enemy.kind == "boss" or not enemy.has("file"): return pos
+	var progress := float(enemy.progress)
+	var facing := position_on_route(progress + .22) - position_on_route(progress - .22)
+	return pos + facing.normalized().orthogonal() * (0.28 * clampf(float(enemy.file),-1.0,1.0))
+
+func bloom_label() -> String:
+	return ["Box","Row","Column"][bloom_shape]
+
+func bloom_half_size() -> Vector2:
+	return BLOOM_EXTENTS[bloom_shape]
+
+func bloom_duration() -> float:
+	return BLOOM_DURATION[bloom_shape]
+
 func bloom_center(box_index: int) -> Vector2:
+	if bloom_shape == BloomShape.ROW: return Vector2(4,box_index)
+	if bloom_shape == BloomShape.COLUMN: return Vector2(box_index,4)
 	return Vector2(box_index % 3 * 3 + 1, box_index / 3 * 3 + 1)
 
 func bloom_covers(box_index: int, pos: Vector2) -> bool:
 	if box_index < 0 or box_index > 8: return false
 	var delta := (bloom_center(box_index) - pos).abs()
-	return delta.x <= 1.51 and delta.y <= 1.51
+	var half := bloom_half_size()
+	return delta.x <= half.x + 0.01 and delta.y <= half.y + 0.01
 
 func _box_of(cell: int) -> int:
 	return (cell / 27) * 3 + (cell % 9) / 3
 
-func _bloom_path_length(box_index: int) -> float:
+func _bloom_region(cell: int) -> int:
+	if bloom_shape == BloomShape.ROW: return cell / 9
+	if bloom_shape == BloomShape.COLUMN: return cell % 9
+	return _box_of(cell)
+
+# The path follows tile edges, so adjacent formations can share a lane.
+# Clip the exact same segments for both eligibility and the green preview.
+func bloom_segments(box_index: int) -> PackedVector2Array:
+	var result := PackedVector2Array()
 	var center := bloom_center(box_index)
-	var total := 0.0
+	var low := center - bloom_half_size()
+	var high := center + bloom_half_size()
 	for i in range(1,route.size()):
-		var a := (route[i-1] - center).clamp(Vector2(-1.5,-1.5),Vector2(1.5,1.5))
-		var b := (route[i] - center).clamp(Vector2(-1.5,-1.5),Vector2(1.5,1.5))
+		var a := route[i-1]
+		var b := route[i]
+		if a.max(b).x < low.x or a.min(b).x > high.x or a.max(b).y < low.y or a.min(b).y > high.y: continue
+		a = a.clamp(low,high)
+		b = b.clamp(low,high)
 		if a == b: continue
-		var mid := (route[i-1] + route[i]) * 0.5
-		if (a.x == b.x and absf(mid.x - center.x) <= 1.51) or (a.y == b.y and absf(mid.y - center.y) <= 1.51):
-			total += a.distance_to(b)
+		result.append(a)
+		result.append(b)
+	return result
+
+func _bloom_path_length(box_index: int) -> float:
+	var points := bloom_segments(box_index)
+	var total := 0.0
+	for i in range(0,points.size(),2):
+		total += points[i].distance_to(points[i+1])
 	return total
 
 func bloom_boxes() -> Array[int]:
 	var boxes: Array[int] = []
 	if not modern: return boxes
-	# A seed anchors its whole box. Bloom needs no gear and extending
-	# a tower's range never changes which boxes can hold the roots.
+	# A legal seed anchors its entire formation, independent of gear.
 	for cell: int in towers:
 		if towers[cell].illegal: continue
-		var index := _box_of(cell)
+		var index := _bloom_region(cell)
 		if not boxes.has(index): boxes.append(index)
 	for index in boxes.duplicate():
 		if _bloom_path_length(index) < 0.25: boxes.erase(index)
@@ -912,6 +980,7 @@ func prep_blink_landing() -> Vector2:
 	return position_on_route(_blink_landing_for(encounter,route_length))
 
 func _recommend_bloom() -> void:
+	bloom_shape = BloomShape.BOX
 	bloom_box = -1
 	var best := -1.0
 	var landing := prep_blink_landing()
@@ -925,12 +994,31 @@ func _recommend_bloom() -> void:
 			best = weight
 			bloom_box = index
 
+func cycle_bloom_shape(cell: int = -1) -> Dictionary:
+	if not modern or phase not in ["prep","battle"]: return _fail("Choose a formation in Prepare or during the wave.")
+	if bloom_used: return _fail("Bloom already fired this wave.")
+	var origin := bloom_center(bloom_box) if bloom_box >= 0 else Vector2(4,4)
+	if cell >= 0 and cell < 81: origin = cell_position(cell)
+	var previous := bloom_shape
+	for step in [1,2]:
+		bloom_shape = (previous + step) % 3
+		var nearest := -1
+		var best := INF
+		for index in bloom_boxes():
+			var distance := origin.distance_squared_to(bloom_center(index))
+			if distance < best:
+				nearest = index
+				best = distance
+		if nearest >= 0: return set_bloom(nearest)
+	bloom_shape = previous
+	return _fail("Plant a tower along the route to unlock another formation.")
+
 func set_bloom(box_index: int) -> Dictionary:
 	if not modern or phase not in ["prep","battle"]: return _fail("Set Bloom in Prepare or during the wave.")
 	if bloom_used: return _fail("Bloom already fired this wave.")
-	if not bloom_boxes().has(box_index): return _fail("Choose a planted box on the gold route.")
+	if not bloom_boxes().has(box_index): return _fail("Choose a planted %s on the gold route." % bloom_label().to_lower())
 	bloom_box = box_index
-	return _ok("Bloom set in box %d." % (bloom_box+1),{"box":bloom_box})
+	return _ok("Bloom set in %s %d." % [bloom_label().to_lower(),bloom_box+1],{"box":bloom_box,"shape":bloom_shape})
 
 func bloom_trigger_label() -> String:
 	return "Runner, tank or boss"
@@ -941,25 +1029,29 @@ func _bloom_tick(dt: float) -> void:
 	var just_fired := false
 	if not bloom_used:
 		for enemy in enemies:
-			if float(enemy.hp) <= 0.0 or enemy.kind not in ["tank","runner","boss"]: continue
+			if float(enemy.hp) <= 0.0 or enemy.get("underground",false) or enemy.kind not in ["tank","runner","boss"]: continue
 			if not bloom_covers(bloom_box,enemy.pos): continue
 			bloom_used = true
-			bloom_remaining = BLOOM_TIME
+			bloom_remaining = bloom_duration()
 			just_fired = true
 			break
 	if not bloom_used: return
 	# Each enemy can take one hit on entering the roots. A bodyguard at
 	# the front of a pack can't consume the effect before the pack arrives.
-	var burst := float(wave_stats().health)*0.85
+	var burst := float(wave_stats().health)*float(BLOOM_DAMAGE[bloom_shape])
 	for enemy in enemies:
-		if float(enemy.hp) <= 0.0 or enemy.get("rooted",false) or not bloom_covers(bloom_box,enemy.pos): continue
+		if float(enemy.hp) <= 0.0 or enemy.get("underground",false) or enemy.get("rooted",false) or not bloom_covers(bloom_box,enemy.pos): continue
 		enemy.rooted = true
-		enemy.slow_time = maxf(float(enemy.slow_time),BLOOM_TIME)
-		enemy.slow = minf(float(enemy.slow),0.40)
+		enemy.slow_time = maxf(float(enemy.slow_time),bloom_duration())
+		enemy.slow = minf(float(enemy.slow),float(BLOOM_SPEED[bloom_shape]))
 		bloom_hits += 1
 		_damage(enemy,burst,BLOOM_COLOR)
 	if just_fired:
-		_emit("bloom",{"box":bloom_box,"pos":bloom_center(bloom_box),"text":"Bloom!","color":BLOOM_COLOR,"hits":bloom_hits})
+		_emit("bloom",{"box":bloom_box,"shape":bloom_shape,"pos":bloom_center(bloom_box),"text":bloom_label()+" Bloom!","color":BLOOM_COLOR,"hits":bloom_hits})
+
+func boss_info() -> Dictionary:
+	if not modern or (phase == "battle" and not _wild_boss): return {}
+	return WildBoss.info(round_no)
 
 func wave_stats() -> Dictionary:
 	var stage: int = round_no - 1
@@ -1082,7 +1174,7 @@ func wave_forecast() -> Dictionary:
 	for kind: String in ["grunt","runner","swarm","tank","shield_escort","blink_runner","boss"]:
 		if grouped.has(kind): groups.append(grouped[kind])
 	return {"count":total,"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval),
-		"pack_count":stats.pack_count,"encounter_note":str(encounter.get("note","")),"boss_early":bool(stats.boss) and (modern or (not encounter.is_empty() and encounter.slots.find("boss") < total-1)),"slots":slots}
+		"pack_count":1 if overgrowth else stats.pack_count,"encounter_note":"" if overgrowth else str(encounter.get("note","")),"boss_early":bool(stats.boss) and (modern or (not encounter.is_empty() and encounter.slots.find("boss") < total-1)),"slots":slots}
 
 # One deterministic description feeds both the preview and live spawning.
 func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dictionary = {}) -> Dictionary:
@@ -1115,6 +1207,7 @@ func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dict
 		factor *= 1.7 if kind == "runner" else 2.20
 		if kind == "boss": factor = 1.40
 		elif kind == "tank" and role.is_empty(): factor = 1.52
+	if overgrowth and kind != "boss": factor *= 1.20
 	var blueprint := {"kind":kind,"health":hp,"speed":float(stats.speed)*factor,"core_damage":_core_damage(kind)}
 	if not encounter.is_empty():
 		blueprint.delay_after = float(encounter.delays.get(index,stats.spawn_interval))
@@ -1132,7 +1225,22 @@ func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dict
 	return blueprint
 
 func _core_damage(kind: String) -> int:
-	return 6 if kind == "boss" else (2 if kind == "tank" else 1)
+	var damage := 6 if kind == "boss" else (2 if kind == "tank" else 1)
+	return damage + int(overgrowth)
+
+# The whole roster enters as one three-wide formation. Start the front
+# inside the first stretch of the path, never past the first blink marker.
+# The lane offset is cosmetic and never moves a unit out of tower range.
+func _rush() -> void:
+	var depth := minf(minf(5.6,route_length*0.23),0.22*float(spawn_total-1))
+	while spawned < spawn_total:
+		var slot := spawned
+		_spawn()
+		var unit: Dictionary = enemies.back()
+		if unit.kind == "boss": continue
+		unit.progress = depth * (1.0 - float(slot)/maxi(1,spawn_total-1))
+		unit.pos = position_on_route(unit.progress)
+		unit.file = (slot % 3) - 1
 
 func _spawn() -> float:
 	var stats: Dictionary = wave_stats()
@@ -1147,6 +1255,7 @@ func _spawn() -> float:
 	elif blueprint.get("role","") == "blink_runner":
 		enemy.blink_landing = _blink_landing_for(encounter,route_length)
 		enemy.blink_ready = true
+	if _wild_boss and kind == "boss": WildBoss.start(enemy,round_no)
 	enemies.append(enemy)
 	_emit("spawn", {"pos":enemy.pos,"kind":kind,"color":Color("ff547d") if kind == "boss" else Color("f2a273")})
 	return float(blueprint.get("delay_after",stats.spawn_interval))
@@ -1219,7 +1328,7 @@ func _select_target(tower: Dictionary, stats: Dictionary) -> Dictionary:
 	var cell := int(tower.cell)
 	var box_key := str(_box_of(cell))
 	for enemy in enemies:
-		if float(enemy.hp) <= 0.0: continue
+		if float(enemy.hp) <= 0.0 or enemy.get("underground",false): continue
 		var distance: float = (enemy.pos as Vector2).distance_to(origin)
 		if distance > float(stats.range): continue
 		var metric: float = float(enemy.progress)
@@ -1245,13 +1354,16 @@ func _damage(enemy: Dictionary, amount: float, color: Color, quiet: bool = false
 		combat_report.towers[key].damage += effective_damage
 		if amount >= float(enemy.hp): combat_report.towers[key].kills += 1
 	enemy.hp = float(enemy.hp) - amount
-	if not quiet: _emit("hit", {"pos":enemy.pos,"color":color,"amount":amount})
+	if not quiet: _emit("hit", {"pos":enemy.pos,"color":color,"amount":amount,"source_cell":source_cell,"max_hp":enemy.max_hp})
 	if float(enemy.hp) > 0.0: return
 	kills += 1
 	AchievementFacts.count(achievement_stats,"kills")
 	if str(enemy.kind) == "boss":
 		AchievementFacts.count(achievement_stats,"boss_kills")
 		AchievementFacts.earn(achievement_stats,"SD_FIRST_BOSS")
+	if enemy.get("spore",false):
+		_emit("kill", {"pos":enemy.pos,"kind":enemy.kind,"text":"","color":color})
+		return
 	score += roundi(float(enemy.max_hp)*2.0)
 	var earned: int = 12 if str(enemy.kind) == "boss" else (2 if str(enemy.kind) == "tank" else 1)
 	credits += earned
@@ -1278,7 +1390,8 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	var direct_target: Dictionary = _intercept_direct(target,origin,float(stats.range))
 	tower.aim = direct_target.pos
 	_emit("shot", {"cell":cell,"pos":origin,"target":direct_target.pos,"number":tower.number,"kind":kind,"color":color,"height":0.5+tower.attachments.size()*0.18})
-	_damage(direct_target,_volley_damage(direct_target,cell,float(stats.damage)),color,false,cell)
+	var direct_damage := WildBoss.direct_hit(self,direct_target,origin,float(stats.damage))
+	_damage(direct_target,_volley_damage(direct_target,cell,direct_damage),color,false,cell)
 	var frost: float = float(effects.get("frost",0.0))
 	if frost > 0.0 and float(target.hp)>0.0:
 		target.slow_time = 2.0
@@ -1300,7 +1413,7 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 			var next: Dictionary = {}
 			var nearest: float = reach
 			for enemy in enemies:
-				if float(enemy.hp)<=0.0 or used.has(int(enemy.id)): continue
+				if float(enemy.hp)<=0.0 or enemy.get("underground",false) or used.has(int(enemy.id)): continue
 				var distance: float = (enemy.pos as Vector2).distance_to(last.pos)
 				if distance < nearest:
 					nearest = distance
@@ -1315,13 +1428,13 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	if blast > 0.0:
 		var radius: float = minf(2.3,0.65+0.12*blast)
 		for enemy in enemies:
-			if int(enemy.id) != int(target.id) and float(enemy.hp)>0.0 and (enemy.pos as Vector2).distance_to(impact)<radius:
+			if int(enemy.id) != int(target.id) and float(enemy.hp)>0.0 and not enemy.get("underground",false) and (enemy.pos as Vector2).distance_to(impact)<radius:
 				_damage(enemy,float(stats.damage)*minf(3.0,0.35*blast),Color("ffae68"),false,cell)
 		_emit("explosion", {"pos":impact,"radius":radius,"color":Color("ffae68"),"kind":"blast"})
 	var gravity: float = float(effects.get("gravity",0.0))
 	if gravity > 0.0:
 		for enemy in enemies:
-			if float(enemy.hp)>0.0 and (enemy.pos as Vector2).distance_to(impact)<1.25:
+			if float(enemy.hp)>0.0 and not enemy.get("underground",false) and (enemy.pos as Vector2).distance_to(impact)<1.25:
 				var displacement := minf(0.8,0.14*gravity)*(0.3 if str(enemy.kind)=="boss" else 1.0)
 				if _battle_plan_version == ENCOUNTER_PLAN_V6 and round_no >= 21:
 					# A first shove still pays off. Repeated clumping cannot pin a
@@ -1337,7 +1450,7 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	var nova: float = float(effects.get("nova",0.0))
 	if nova > 0.0:
 		for enemy in enemies:
-			if float(enemy.hp)>0.0 and (enemy.pos as Vector2).distance_to(origin)<=1.4:
+			if float(enemy.hp)>0.0 and not enemy.get("underground",false) and (enemy.pos as Vector2).distance_to(origin)<=1.4:
 				_damage(enemy,float(stats.damage)*minf(2.5,0.20*nova),Color("ff7289"),false,cell)
 		_emit("explosion", {"pos":origin,"radius":1.4,"color":Color("ff7289"),"kind":"nova"})
 
@@ -1365,7 +1478,21 @@ func _step(dt: float) -> void:
 	if modern and spawned > 0 and enemies.is_empty():
 		_spawn_clock = minf(_spawn_clock,0.06)
 	if spawned < spawn_total and _spawn_clock <= 0.0:
-		_spawn_clock = _spawn()
+		if overgrowth: _rush()
+		else: _spawn_clock = _spawn()
+	# Advance the boss before iterating units so summoned spores join the
+	# normal movement, targeting, Bloom and cleanup pass exactly once.
+	var bound: Array = []
+	var was_digging := false
+	if _wild_boss:
+		var boss: Dictionary = {}
+		for unit in enemies:
+			if unit.has("wild") and float(unit.hp) > 0.0:
+				boss = unit
+				break
+		if not boss.is_empty():
+			was_digging = bool(boss.underground)
+			bound = WildBoss.advance(self,boss,dt)
 	var global_slow: float = 0.4 if _has_effect("freeze") else 1.0
 	for enemy in enemies:
 		if float(enemy.hp) <= 0.0: continue
@@ -1376,7 +1503,9 @@ func _step(dt: float) -> void:
 		var slow: float = minf(global_slow,float(enemy.slow) if float(enemy.slow_time)>0.0 else 1.0)
 		enemy.slow_time = maxf(0.0,float(enemy.slow_time)-dt)
 		if float(enemy.slow_time)<=0.0: enemy.slow = 1.0
-		enemy.progress = float(enemy.progress) + float(enemy.speed)*slow*dt
+		# Sample Bloom at the exact amber exit before taking the next step.
+		if not enemy.get("underground",false) and not (was_digging and enemy.has("wild")):
+			enemy.progress = float(enemy.progress) + float(enemy.speed)*slow*dt
 		_try_blink(enemy,slow)
 		enemy.pos = position_on_route(float(enemy.progress))
 		if float(enemy.progress) >= route_length:
@@ -1399,7 +1528,7 @@ func _step(dt: float) -> void:
 		return
 	if modern: _bloom_tick(dt)
 	for tower: Dictionary in towers.values():
-		if float(tower.growth)<1.0: continue
+		if float(tower.growth)<1.0 or bound.has(int(tower.cell)): continue
 		tower.cooldown = float(tower.cooldown)-dt
 		if float(tower.cooldown)>0.0: continue
 		var stats: Dictionary = tower_stats(int(tower.cell))
@@ -1431,6 +1560,9 @@ func _finish_wave() -> void:
 	health = minf(max_health,health+3.0)
 	_add_chest(Loot.roll_rarity(rng,_luck()))
 	phase = "won" if round_no >= max_rounds else "loot"
+	if overgrowth:
+		wild_medals = mini(50,wild_medals+1)
+		wild_best = maxi(wild_best,wild_tier())
 	_emit("phase", {"phase":phase,"text":"GRID SECURED" if phase=="won" else "Round clear · +%d credits" % last_wave_bonus,"color":Color("ffe188")})
 
 # JSON-safe saves keep the 64-bit RNG state as text, avoiding JSON precision loss.
@@ -1449,12 +1581,16 @@ func save_data() -> Dictionary:
 		"towers":[],"enemies":[],"route":[],"combat_report":combat_report.duplicate(true),"achievement_stats":achievement_stats.duplicate(true)
 	}
 	state.gear_presets = gear_presets.duplicate(true)
+	if modern:
+		state.wild = {"rush":overgrowth,"medals":wild_medals,"best":wild_best}
 	state.wave_damage = wave_damage
 	state.wave_leaks = wave_leaks.duplicate()
 	if modern:
-		state.bloom = {"box":bloom_box,"used":bloom_used,"hits":bloom_hits,"remaining":bloom_remaining}
+		state.bloom = {"box":bloom_box,"shape":bloom_shape,"used":bloom_used,"hits":bloom_hits,"remaining":bloom_remaining}
 	# A missing field keeps already-launched saves on their original spawn schedule.
 	if _battle_plan_version != 0: state.battle_plan_version = _battle_plan_version
+	# Missing marker preserves any suspended pre-0.5 battle, even before its boss spawns.
+	if _wild_boss: state.boss_adds = boss_adds
 	for tower: Dictionary in towers.values():
 		var saved: Dictionary = tower.duplicate(true)
 		var aim: Vector2 = tower.aim
@@ -1509,6 +1645,11 @@ func load_data(data: Dictionary) -> bool:
 	var saved_encounter := _encounter_for_state(int(saved_plan),int(state.spawn_total),int(state.round_no),str(state.combat_difficulty))
 	if int(saved_plan) != 0 and (state.phase not in ["battle","loot","won","lost"] or saved_encounter.is_empty()): return false
 	var saved_slots: Array = saved_encounter.get("slots",[])
+	var wild_wave := state.has("boss_adds")
+	var adds: Variant = state.get("boss_adds",0)
+	if wild_wave:
+		if not state.has("bloom") or int(state.round_no) % 5 != 0 or state.phase in ["solve","prep"]: return false
+		if typeof(adds) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(adds)) or adds != floorf(adds) or adds < 0 or adds > WildBoss.spore_limit(int(state.round_no)): return false
 	var saved_route_length: float = 0.0
 	for i in range(1,state.route.size()):
 		var previous: Array = state.route[i-1]
@@ -1516,6 +1657,8 @@ func load_data(data: Dictionary) -> bool:
 		saved_route_length += Vector2(float(previous[0]),float(previous[1])).distance_to(Vector2(float(next[0]),float(next[1])))
 	for enemy in state.enemies:
 		if not enemy is Dictionary or not enemy.get("pos") is Array or enemy.pos.size()!=2: return false
+		if not WildBoss.valid(enemy,int(state.round_no),wild_wave,saved_route_length): return false
+		if enemy.has("file") and (typeof(enemy.file) not in [TYPE_INT,TYPE_FLOAT] or float(enemy.file) not in [-1.0,0.0,1.0]): return false
 		if enemy.has("shield_ready") and (not enemy.shield_ready is bool or not saved_slots.has("shield_escort") or enemy.get("kind","") != "tank"): return false
 		if enemy.has("blink_ready") or enemy.has("blink_landing"):
 			if not saved_slots.has("blink_runner") or enemy.get("kind","") != "runner" or not enemy.get("blink_ready") is bool or not (enemy.get("blink_landing") is int or enemy.get("blink_landing") is float): return false
@@ -1541,14 +1684,27 @@ func load_data(data: Dictionary) -> bool:
 		for key in ["box","hits","remaining"]:
 			if typeof(bloom.get(key)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(bloom[key])): return false
 		if float(bloom.box) != floorf(float(bloom.box)) or bloom.box < -1 or bloom.box > 8: return false
-		if bloom.hits < 0 or bloom.hits > state.spawn_total or float(bloom.hits) != floorf(float(bloom.hits)): return false
-		if bloom.remaining < 0.0 or bloom.remaining > BLOOM_TIME: return false
+		if bloom.hits < 0 or bloom.hits > state.spawn_total + adds or float(bloom.hits) != floorf(float(bloom.hits)): return false
+		var shape: Variant = bloom.get("shape",BloomShape.BOX)
+		if typeof(shape) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(shape)): return false
+		if shape < 0 or shape > 2 or shape != floorf(float(shape)): return false
+		if bloom.remaining < 0.0 or bloom.remaining > BLOOM_DURATION[int(shape)]: return false
 		if not bloom.used and (bloom.hits > 0 or bloom.remaining > 0.0): return false
 		if bloom.used and (bloom.box == -1 or bloom.hits == 0): return false
+	var wild: Variant = state.get("wild",{"rush":false,"medals":0,"best":0})
+	if not wild is Dictionary or not wild.get("rush") is bool: return false
+	if wild.rush and (not state.has("bloom") or state.phase == "solve"): return false
+	for key in ["medals","best"]:
+		if typeof(wild.get(key)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(wild[key])): return false
+		if wild[key] < 0 or wild[key] > (3 if key == "best" else 50) or float(wild[key]) != floorf(wild[key]): return false
 	# Everything below is assignment from a validated own-format save.
+	overgrowth = wild.rush
+	wild_medals = int(wild.medals)
+	wild_best = int(wild.best)
 	modern = state.has("bloom")
 	gear_presets = state.gear_presets.duplicate(true) if state.get("gear_presets") is Dictionary else {}
 	bloom_box = int(bloom.get("box",-1))
+	bloom_shape = int(bloom.get("shape",BloomShape.BOX))
 	bloom_used = bool(bloom.get("used",false))
 	bloom_hits = int(bloom.get("hits",0))
 	bloom_remaining = float(bloom.get("remaining",0.0))
@@ -1587,6 +1743,8 @@ func load_data(data: Dictionary) -> bool:
 	spawned = int(state.spawned)
 	spawn_total = int(state.spawn_total)
 	_battle_plan_version = int(saved_plan)
+	_wild_boss = wild_wave
+	boss_adds = int(adds)
 	items.assign(state.items.duplicate(true))
 	chests.assign(state.chests.duplicate(true))
 	active_effects.assign(state.active_effects.duplicate(true))

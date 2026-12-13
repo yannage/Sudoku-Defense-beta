@@ -76,7 +76,14 @@ var game_speed := 1.0
 var cleanup_fast := false
 var _wave_cue_key := ""
 var _wave_cue := ""
+const WildChoice = preload("res://scripts/wild_choice.gd")
+const WildMedal = preload("res://scripts/wild_medal.gd")
 var _bloom_control: BloomControl
+var _shape_control: WildChoice
+var _rush_control: WildChoice
+var _medal: WildMedal
+var _boss_tip: Label
+var _boss_beat := 0.0
 var last_phase := ""
 var ui_elapsed := 0.0
 var controller_used := false
@@ -400,6 +407,24 @@ func _build_ui() -> void:
 	_bloom_control.pressed.connect(_move_bloom)
 	positioned(_bloom_control,Rect2(215,709,540,53))
 	_bloom_control.hide()
+	_shape_control = WildChoice.new()
+	_shape_control.name = "ChangeBloomShape"
+	_shape_control.pressed.connect(_change_shape)
+	positioned(_shape_control, Rect2())
+	_shape_control.hide()
+	_rush_control = WildChoice.new(true)
+	_rush_control.name = "Overgrowth"
+	_rush_control.pressed.connect(_switch_rush)
+	positioned(_rush_control, Rect2())
+	_rush_control.hide()
+	_medal = WildMedal.new()
+	positioned(_medal,Rect2(0,0,170,44))
+	_medal.hide()
+	_boss_tip = label("",16,AMBER)
+	_boss_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_boss_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	positioned(_boss_tip,Rect2(30,506,190,100))
+	_boss_tip.hide()
 	controls_label = label("",11,MUTED)
 	positioned(controls_label,Rect2(215,772,635,19))
 	next_button = button("Prepare defense",_advance,true)
@@ -745,11 +770,13 @@ func _process(dt: float) -> void:
 	# initiating button as Launch, or change phase underneath a live gesture.
 	if run.modern and run.phase == "solve" and has_active_run and not menu_open and not tutorial.active and not manual_pause and not dock.is_open() and not _background_active() and not run.board.has(0) and armed_item.is_empty() and not camera_mode and not seed_pointer.is_active() and not get_viewport().gui_is_dragging():
 		_advance()
-		_toast("Grid complete! Choose a Bloom box, then launch.")
+		_toast("Grid complete! Bloom is ready. Launch when you like.")
 	var blocked: bool = _background_active() or menu_open or manual_pause or dock.is_open() or not armed_item.is_empty()
 	if cleanup_fast and not _cleanup_controls_available(): cleanup_fast = false
 	if not blocked and not (tutorial.active and run.phase == "solve"):
-		_advance_gameplay(dt)
+		_advance_gameplay(dt * .24 if _boss_beat > 0.0 and not reduced_motion else dt)
+	_boss_beat = maxf(0.0,_boss_beat-dt)
+	if run.phase != "battle": _boss_beat = 0.0
 	if world.has_method("set_panel_open"): world.set_panel_open(dock.is_open())
 	_update_attachment_preview()
 	world.tick(minf(dt,0.05))
@@ -757,6 +784,8 @@ func _process(dt: float) -> void:
 		tutorial.event_seen(event)
 		world.play_event(event)
 		sound.play_event(event)
+		if event.type == "kill" and event.get("kind") == "boss" and run.modern and not reduced_motion and not cleanup_fast:
+			_boss_beat = .24
 		wrong_guess_feedback.play_event(event)
 		if event.get("solve_time_expired",false) and not save_failed and not achievement_save_failed:
 			_toast("Time's up. Equip your towers, then launch the wave." if not run.towers.is_empty() else "Time's up. Launch the wave and use Reserve seeds to plant.")
@@ -766,6 +795,7 @@ func _process(dt: float) -> void:
 			elif run.towers.size() >= 2:
 				_toast(_controller_hint("Keep solving, or press Y to see the path.") if controller_used else "Keep solving, or choose Prepare defense to see the path.")
 				_coaching = false
+	sound.sync_wild(run,dt,blocked)
 	tutorial.observe()
 	if notice_time > 0:
 		notice_time -= dt
@@ -784,10 +814,20 @@ func _process(dt: float) -> void:
 		_close_controller_numbers()
 		_refresh()
 		_save()
+		if run.phase in ["loot","won","lost"] and not save_failed and not achievement_save_failed:
+			notice.hide()
+			notice_time = 0.0
+			_update_context_visibility()
 		if run.phase == "loot" and not menu_open and not tutorial.active:
 			_show_next_round(_maybe_auto_open_chests(true))
 		elif run.phase in ["won","lost"] and not menu_open and not tutorial.active:
 			_show_result()
+		if run.phase in ["loot","won"] and run.modern and not reduced_motion and is_instance_valid(overlay) and not tutorial.active:
+			# The garden gets a brief victory beat. Never delay the buttons.
+			overlay.modulate.a = 0.0
+			var reveal := overlay.create_tween()
+			reveal.tween_interval(.28 if run.wave_damage == 0 else .12)
+			reveal.tween_property(overlay,"modulate:a",1.0,.26)
 	_maybe_auto_open_chests()
 	save_elapsed += dt
 	if save_elapsed > 15 and not menu_open:
@@ -797,7 +837,7 @@ func _process(dt: float) -> void:
 func _cleanup_available() -> bool:
 	# The final spawn unlocks cleanup for new campaigns. This is not a promise of safety:
 	# control builds can still hold a large, dangerous group on the route.
-	return not tutorial.active and run.phase == "battle" and run.spawn_total > 0 and run.spawned >= run.spawn_total and not run.enemies.is_empty() and (run.modern or run.battle_time >= 45.0)
+	return not tutorial.active and run.phase == "battle" and run.spawn_total > 0 and run.spawned >= run.spawn_total and not run.enemies.is_empty() and (run.modern or run.battle_time >= 45.0) and (not run.overgrowth or run.enemies.size() <= 3)
 
 func _cleanup_controls_available() -> bool:
 	return _cleanup_available() and not menu_open and not manual_pause and not dock.is_open() and armed_item.is_empty() and not camera_mode and not reserve_mode and _controller_number_cell < 0
@@ -863,12 +903,14 @@ func _refresh() -> void:
 			var forecast: Dictionary = run.wave_forecast()
 			phase_detail.text = "%d INCOMING%s\nPath locked" % [int(forecast.count)," · BOSS" if bool(forecast.boss) else ""]
 			progress.value = 100
-			next_button.text = "Launch wave"
+			next_button.text = "Launch Overgrowth" if run.overgrowth else "Launch wave"
 		"battle":
-			phase_detail.text = "HOLD THE LINE\n\n%d / %d %s left\n%d %s active\n%d corruption" % [_wave_enemies_remaining(),run.spawn_total,"enemy" if _wave_enemies_remaining() == 1 else "enemies",count,"tower" if count == 1 else "towers",run.corruption]
+			phase_detail.text = "HOLD THE LINE\n\n%d / %d %s left\n%d %s active\n%d corruption" % [_wave_enemies_remaining(),run.spawn_total+run.boss_adds,"enemy" if _wave_enemies_remaining() == 1 else "enemies",count,"tower" if count == 1 else "towers",run.corruption]
 			if _cleanup_available():
 				phase_detail.text = "WAVE CLEANUP\n\n%d %s on route\n%s\nAll enemies speed up." % [run.enemies.size(),"enemy" if run.enemies.size() == 1 else "enemies","Fast-forward active: 8x" if cleanup_fast else "Optional fast-forward: 8x"]
-			progress.value = 100.0*(run.spawn_total-_wave_enemies_remaining())/maxi(1,run.spawn_total)
+			var total: int = run.spawn_total + run.boss_adds
+			progress.value = 100.0*(total-_wave_enemies_remaining())/maxi(1,total)
+			if run.overgrowth and not _cleanup_available(): phase_detail.text = phase_detail.text.replace("HOLD THE LINE","OVERGROWTH")
 			next_button.text = ("Stop fast-forward" if cleanup_fast else "Fast-forward 8x") if _cleanup_available() else "Wave in progress"
 		"loot":
 			phase_detail.text = "WAVE CLEAR\n\nChests carry over.\nCamp upgrades last all run."
@@ -1001,6 +1043,25 @@ Done to return to planting"
 func _can_move_bloom() -> bool:
 	return run.modern and run.phase in ["prep","battle"] and not run.bloom_used and run.bloom_box >= 0 and not cleanup_fast and not tutorial.active and _tower_aim_available() and armed_item.is_empty()
 
+func _change_shape() -> void:
+	if not _can_move_bloom(): return
+	var result: Dictionary = run.cycle_bloom_shape(selected_cell)
+	if result.ok:
+		sound.click()
+		_save()
+	else: _toast(result.message,false)
+	_refresh()
+
+func _can_switch_rush() -> bool:
+	return run.modern and run.phase == "prep" and not tutorial.active and _tower_aim_available() and armed_item.is_empty()
+
+func _switch_rush() -> void:
+	if not _can_switch_rush() or not run.toggle_overgrowth(): return
+	sound.click()
+	_save()
+	_toast("One faster rush. Each leak costs +1 core. No damage earns gold." if run.overgrowth else "Standard wave. Enemies enter in packs.")
+	_refresh()
+
 func _move_bloom() -> void:
 	if not _can_move_bloom(): return
 	var choices: Array[int] = run.bloom_boxes()
@@ -1010,7 +1071,7 @@ func _move_bloom() -> void:
 	if result.ok:
 		sound.click()
 		_save()
-	else: _toast(result.get("message","Choose a planted box."),false)
+	else: _toast(result.get("message","Choose a planted area."),false)
 	_refresh()
 
 func _wave_warning() -> String:
@@ -1038,11 +1099,24 @@ func _refresh_bloom() -> void:
 		phase_detail.text += "\nNext  ·  " + _wave_warning()
 	var active: bool = run.modern and not tutorial.active and run.phase in ["prep","battle"] and not reserve_mode and _controller_number_cell < 0 and not camera_mode and not dock.is_open() and armed_item.is_empty()
 	_bloom_control.visible = active
+	_shape_control.visible = active and run.phase == "prep"
+	_rush_control.visible = _shape_control.visible
+	var boss: Dictionary = run.boss_info() if active else {}
+	_boss_tip.visible = simple and not boss.is_empty()
+	if _boss_tip.visible: _boss_tip.text = str(boss.name).to_upper() + "\n" + boss.hint
+	_medal.visible = simple and run.wild_medals > 0 and not dock.is_open() and not camera_mode
+	if _medal.visible:
+		_medal.setup(run.wild_best,"× %d  won" % run.wild_medals)
+		_place(_medal,Rect2(layout_size.x-183,376,154,44))
 	if not active: return
 	if run.phase == "prep" and not portrait_layout:
 		phase_detail.text = "%d INCOMING\n%s" % [int(run.wave_stats().count),_wave_warning().to_upper()]
-		if simple: phase_detail.text += "\nRoots fire automatically" if run.bloom_box >= 0 else "\nNo Bloom in range"
-		if controller_used and not _controller_pointer_active(): controls_label.text = _controller_hint("B Bloom   A tower   X modules   Y launch")
+		if not boss.is_empty():
+			var threat := _wave_warning().trim_prefix("Boss + ").to_upper()
+			if threat == "BOSS INCOMING" or not simple: threat = str(boss.name).to_upper()
+			phase_detail.text = "%d  /  BOSS\n%s" % [int(run.wave_stats().count),threat]
+		if controller_used and not tower_aim._stick_active: controls_label.text = _controller_hint("LB / RB tower    A upgrade    X modules    Y launch    ·    Bloom fires automatically")
+		elif not controller_used: controls_label.text = "Click a tower to upgrade    ·    Bloom fires automatically    ·    Enter launches"
 	var rect := number_buttons[0].get_rect()
 	var right: float = hud_nodes.speed.position.x - 14.0
 	if portrait_layout: right = layout_size.x - 20.0
@@ -1053,6 +1127,15 @@ func _refresh_bloom() -> void:
 			hud_nodes.reserve_mode.size.x = 202
 		rect.position.x = hud_nodes.reserve_mode.get_rect().end.x + 10
 	rect.size.x = right-rect.position.x
+	if run.phase == "prep":
+		var gap := 9.0
+		var rush_width := minf(240,floorf(rect.size.x*.315))
+		var shape_width := minf(202,floorf(rect.size.x*.27))
+		rect.size.x -= rush_width + shape_width + gap*2
+		_place(_shape_control,Rect2(rect.end.x+gap,rect.position.y,shape_width,rect.size.y))
+		_place(_rush_control,Rect2(right-rush_width,rect.position.y,rush_width,rect.size.y))
+		_shape_control.present(run,_can_move_bloom(),_controller_hint("LT+B") if controller_used else "V")
+		_rush_control.present(run,_can_switch_rush(),_controller_hint("LT+Y") if controller_used else "O")
 	_place(_bloom_control,rect)
 	_bloom_control.present(run,_can_move_bloom(),_controller_hint("B") if controller_used else "B")
 
@@ -2334,12 +2417,18 @@ func _show_wave_intel() -> void:
 	box.add_child(summary)
 	if bool(forecast.boss):
 		var warning := label("BOSS IN THIS WAVE · " + ("arrives mid-wave" if bool(forecast.get("boss_early",false)) else "arrives last"),18,AMBER)
+		var boss: Dictionary = run.boss_info()
+		if not boss.is_empty(): warning.text = "%s   /   %s" % [boss.name,boss.detail]
+		warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		warning.set_meta("forecast_boss",true)
 		box.add_child(warning)
 	var encounter_note: String = str(forecast.get("encounter_note",""))
 	var timing_note: String = "One enemy arrives every %.2f seconds." % float(forecast.spawn_interval) if encounter_note.is_empty() else "Enemies arrive in groups."
 	if int(forecast.get("pack_count",0)) > 0:
 		timing_note = "%d packs · Clear the route to bring in the next pack." % forecast.pack_count
+	if run.overgrowth:
+		timing_note = "Overgrowth  ·  One rush. Each leak deals +1 damage."
+		encounter_note = "Non-boss enemies move 20% faster. Win a flower for this run. Take no damage for gold, 1–3 for silver or 4+ for bronze."
 	box.add_child(label("Current corruption: %d  ·  Enemy health ×%.2f\n%s" % [int(run.corruption),float(forecast.corruption_multiplier),timing_note],16,MUTED))
 	if not encounter_note.is_empty():
 		var encounter_label := label(encounter_note,16,MINT)
@@ -2402,7 +2491,7 @@ func _help() -> void:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(l)
 	if run.modern:
-		var bloom_help := label(_controller_hint("BLOOM  ·  Each wave, one planted 3×3 box can slow and strike a group once. Tap the green control or press B on the board to move it. Cover the gate to catch runners or the violet diamond to catch their landing."),17,Color("bbef71"))
+		var bloom_help := label(_controller_hint("BLOOM  ·  One charge fires automatically. B moves it. In Prepare use LT+B or V to change shape near a tower. Box holds a group, Row hits harder, Column slows more.\n\nOVERGROWTH  ·  LT+Y or O selects one faster rush. Leaks cost +1 core. Press Y or Enter to launch. Win a flower for this run. Zero damage earns gold."),17,Color("bbef71"))
 		bloom_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(bloom_help)
 	box.add_child(label("CAMERA",12,MINT))
@@ -2446,13 +2535,14 @@ func _add_preference_buttons(box: VBoxContainer) -> void:
 func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> void:
 	puzzle_choice = run.puzzle_difficulty
 	combat_choice = run.combat_difficulty
-	var box := _modal(620,510)
+	var box := _modal(620,606 if run.wild_tier() else 550)
 	overlay.set_meta("round_summary",true)
 	box.add_child(label("ROUND %02d   /   %02d" % [run.round_no,run.max_rounds],14,MINT))
 	var title := "Wave clear"
 	if run.modern:
 		title = "Perfect defense" if run.wave_damage == 0 else "Wave clear   ·   %d damage taken" % run.wave_damage
 	box.add_child(label(title,28,WHITE))
+	if run.wild_tier(): box.add_child(WildMedal.new().setup(run.wild_tier(),run.wild_rating() + "    ·    Overgrowth"))
 	var stat := "+%d credits     ·     Core %d / %d" % [run.last_wave_bonus,run.health,run.max_health]
 	if run.modern and run.bloom_hits > 0: stat += "     ·     Bloom hit %d" % run.bloom_hits
 	box.add_child(label(stat,18,AMBER))
@@ -2517,6 +2607,8 @@ func _show_result() -> void:
 	box.add_child(label("VICTORY" if run.phase=="won" else "CORE DESTROYED",31,MINT if run.phase=="won" else AMBER))
 	box.add_child(label("All rounds cleared." if run.phase=="won" else "Your run ends here.",23))
 	box.add_child(label("ROUND %02d  /  SCORE %d  /  SEED %d" % [run.round_no,run.score,run.seed_value],17,MUTED))
+	if run.wild_medals:
+		box.add_child(WildMedal.new().setup(run.wild_best,"%sOvergrowth wins   × %d" % [run.wild_rating()+"    ·    " if run.wild_tier() else "",run.wild_medals]))
 	var go := button("Retry this seed",_retry_same_seed,true)
 	go.set_meta("focus_id","result:retry")
 	go.tooltip_text = "Start from round 1 with this seed, mode, and original difficulties. Campaign difficulty choices can differ again."
@@ -2599,6 +2691,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		controller_used = false
 		if event.keycode >= KEY_1 and event.keycode <= KEY_9: _choose_number(event.keycode-KEY_0)
 		elif event.keycode >= KEY_KP_1 and event.keycode <= KEY_KP_9: _choose_number(event.keycode-KEY_KP_0)
+		elif event.keycode == KEY_O and _can_switch_rush():
+			_switch_rush()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_V and _can_move_bloom() and run.phase == "prep":
+			_change_shape()
+			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_B and _can_move_bloom():
 			_move_bloom()
 			get_viewport().set_input_as_handled()
@@ -2833,6 +2931,13 @@ func _controller_action(action: String) -> void:
 	if camera_mode and action in ["confirm","previous","next","advance"]: return
 	var canceled_gesture: bool = _cursor_gesture_canceled
 	_cursor_gesture_canceled = false
+	if not canceled_gesture and controller.modifier_held() and _can_switch_rush():
+		if action == "cancel":
+			_change_shape()
+			return
+		if action == "advance":
+			_switch_rush()
+			return
 	if action == "cancel" and canceled_gesture:
 		_refresh()
 		return

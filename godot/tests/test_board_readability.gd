@@ -100,7 +100,10 @@ func check_towers(board, model, image: Image, planted: Array[int]) -> void:
 		if not canvas: head_height = float(board._tower_nodes[cell].head.position.y)+0.155
 		# Sample the colored top at its center, with no badge or muzzle flash over it.
 		var roof := sample(image,project(board,cell_origin(cell)+Vector3(0,head_height,0)))
-		var floor_color := sample(image,project(board,cell_origin(cell)+Vector3(-0.38,0.02,0.36)))
+		# Sample the exposed strip between the plinth and the tile edge.
+		# The old southwest corner landed on the bright Bloom lane at
+		# tower 4 in both renderers, measuring the route instead of soil.
+		var floor_color := sample(image,project(board,cell_origin(cell)+Vector3(-0.42,0.02,0.24)))
 		var ratio := contrast(roof,floor_color)
 		var brightness := (roof.r+roof.g+roof.b)/3.0
 		var chroma := maxf(roof.r,maxf(roof.g,roof.b))-minf(roof.r,minf(roof.g,roof.b))

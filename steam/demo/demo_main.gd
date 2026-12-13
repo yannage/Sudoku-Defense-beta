@@ -84,6 +84,7 @@ func _show_demo_end(defended: bool, final_score: int) -> void:
 	var box := _modal(640,540)
 	box.add_child(label("Wave cleared!" if defended else "The core fell",30,MINT if defended else AMBER))
 	box.add_child(label("Demo complete   ·   Score %d" % final_score,18,WHITE))
+	if defended and run.wild_tier(): box.add_child(WildMedal.new().setup(run.wild_tier(),run.wild_rating() + "    ·    Overgrowth"))
 	var description := label("Try another puzzle and see how a different set of towers changes the route. The full campaign carries your gear and upgrades across up to 50 rounds.",17,MUTED)
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(description)

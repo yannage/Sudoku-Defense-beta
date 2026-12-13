@@ -79,7 +79,8 @@ func exercise() -> void:
 	await press(JOY_BUTTON_Y)
 	check(scene.run.round_no == 20 and scene.run.towers.size() == 7,"Direct controller access to seven-tower Round 20")
 	finish_trial()
-	for choice in [[1,0],[5,7],[10,45],[15,7],[15,18],[15,45],[20,18]]:
+	await test_wild_trial()
+	for choice in [[1,0],[5,7],[10,45],[15,7],[15,18],[15,45],[20,18],[25,18],[25,45],[35,18],[35,45],[45,18],[45,45],[50,18],[50,45]]:
 		scene._leave_round()
 		scene._select_option(true,choice[0])
 		scene._select_option(false,choice[1])
@@ -98,6 +99,8 @@ func exercise() -> void:
 			scene._advance()
 		if choice == [15,18]: check(scene.run.items == starter_gear,"Reopening a trial supplies the same gear")
 		finish_trial()
+		if choice[0] >= 25:
+			check(scene.run.phase == "won","Prepared late trial kit survives its reference wave")
 	scene._leave_round()
 	scene._start_fresh_board()
 	check(scene.run.phase == "solve" and scene.run.max_rounds == 1 and scene.run.items.size() == 4 and scene.run.combat_difficulty == "easy","Fresh board uses ordinary one-wave demo settings")
@@ -111,6 +114,54 @@ func exercise() -> void:
 	await frames()
 	if failures == 0: print("BLOOM_DEMO_FLOW_PASS")
 	quit(1 if failures else 0)
+
+func test_wild_trial() -> void:
+	scene._leave_round()
+	await frames(4)
+	await press(JOY_BUTTON_DPAD_DOWN)
+	for i in 4: await press(JOY_BUTTON_DPAD_RIGHT)
+	check(root.gui_get_focus_owner().text == "50","All later gardens are reachable from the original round row")
+	await press(JOY_BUTTON_A)
+	check(scene._trial_play.text.contains("Garden King") and scene._trial_region.text.contains("SANCTUARY"),"Preview the endgame boss and garden")
+	await press(JOY_BUTTON_DPAD_DOWN)
+	for i in 2: await press(JOY_BUTTON_DPAD_RIGHT)
+	verify_menu()
+	await press(JOY_BUTTON_Y)
+	check(scene.run.round_no == 50 and scene.run.towers.size() == 45,"Y launches the focused board option")
+	var lt := InputEventJoypadMotion.new()
+	lt.device = 42
+	lt.axis = JOY_AXIS_TRIGGER_LEFT
+	lt.axis_value = 1.0
+	Input.parse_input_event(lt)
+	await frames(2)
+	await press(JOY_BUTTON_B)
+	check(scene.run.bloom_shape == 1,"LT + B changes the formation")
+	await press(JOY_BUTTON_Y)
+	check(scene.run.overgrowth and scene.run.phase == "prep","LT + Y opts into the rush without launching it")
+	lt.axis_value = 0.0
+	Input.parse_input_event(lt)
+	await frames(2)
+	await press(JOY_BUTTON_Y)
+	finish_wave()
+	check(scene.run.phase == "won" and scene.run.wild_medals == 1,"The challenge rewards a medal")
+	if scene.run.phase != "won": return
+	scene._show_result()
+	await frames(5)
+	verify_menu()
+	var medal = scene.overlay.find_child("WildMedal",true,false)
+	check(medal != null and medal.caption.contains(scene.run.wild_rating()),"Award reflects the outcome")
+	await press(JOY_BUTTON_A)
+	check(scene.run.phase == "prep" and scene.run.overgrowth and scene.run.bloom_shape == 1 and scene.run.wild_medals == 0,"Retry restores the launch and pre-wave medals")
+	finish_trial()
+	scene._show_result()
+	await frames()
+	scene._open_trial_rewards("camp")
+	await frames()
+	scene.dock.close_panel()
+	await frames(5)
+	verify_menu()
+	await press(JOY_BUTTON_A)
+	check(scene.run.phase == "prep" and scene.run.wild_medals == 1 and scene.run.overgrowth,"A rematch carries the earned medal and challenge selection")
 
 func finish_trial() -> void:
 	check(scene.run.phase == "prep","Ready to choose a defense")

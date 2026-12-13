@@ -6,9 +6,11 @@ const FAMILY_COLORS: Array[Color] = [Color("6de8ff"), Color("a4c7ff"), Color("c6
 const MODULE_COLORS: Dictionary = {"rapid":Color("6de8ff"), "electric":Color("c6a0ff"), "frost":Color("a4c7ff"), "blast":Color("ffae68"), "venom":Color("9be878"), "range":Color("ffe188"), "power":Color("fb86c3"), "gravity":Color("bb9bff"), "nova":Color("ff7289")}
 const VoxelMaterial = preload("res://scripts/voxel_material.gd")
 const SeedPlanting = preload("res://scripts/seed_planting.gd")
+const BattleArt = preload("res://scripts/battle_art.gd")
 const BoardTransition = preload("res://scripts/board_transition.gd")
 const BloomArt = preload("res://scripts/bloom_art.gd")
 const CameraOrbit = preload("res://scripts/camera_orbit.gd")
+const WildBossArt = preload("res://scripts/wild_boss_art.gd")
 const EnemyHealth = preload("res://scripts/enemy_health.gd")
 const EnemyHealthShader = preload("res://assets/enemy_health.gdshader")
 
@@ -19,6 +21,8 @@ var _family_focus: int = 0
 var reduced_motion: bool = false
 var camera: Camera3D
 var _clock: float = 0.0
+var _heavy_clock := -1.0
+var _flower_clock := -2.0
 var _morph: float = 0.0
 var _panel_open: bool = false
 var _panel_blend: float = 0.0
@@ -71,16 +75,20 @@ var _equip_landings: Dictionary = {}
 var _equip_slots: Dictionary = {}
 var _seed_plantings: Dictionary = {}
 var _environment: Environment
+var _garden = preload("res://scripts/garden_spatial.gd").new()
 var _board_rect: Rect2 = Rect2()
 var _camera_orbit = CameraOrbit.new()
 
 func setup(model: RefCounted) -> void:
+	_heavy_clock = -1.0
+	_flower_clock = -2.0
 	run = model
 	_bloom = BloomArt.new()
 	_camera_orbit.clear()
 	_rng.seed = 44219
 	if camera == null:
 		_build_world()
+	_garden.sync(run.round_no,_clock,reduced_motion or run.phase == "solve",true)
 	_clear_seed_plantings()
 	_last_board = ""
 	_route_signature = ""
@@ -133,6 +141,7 @@ func _build_world() -> void:
 	rim.light_color = Color("70c9d0")
 	rim.light_energy = 0.12
 	add_child(rim)
+	_garden.attach(_world,_environment,rim)
 	camera = Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.keep_aspect = Camera3D.KEEP_HEIGHT
@@ -281,6 +290,8 @@ func tick(dt: float) -> void:
 	camera.v_offset = 0.0
 	if _board_rect.has_area():
 		_fit_board_rect(eased)
+	var wide: bool = _garden.room_for_islands(_board_rect,viewport_size.y / camera.size)
+	_garden.sync(run.round_no,_clock,reduced_motion or phase == "solve",wide)
 	# Apply combat feedback after fitting so centering the board cannot cancel
 	# it. This never affects the orbit or builds up across frames.
 	if _shake > 0.001 and not reduced_motion:
@@ -616,7 +627,8 @@ func _sync_towers(dt: float) -> void:
 	for key: Variant in towers:
 		var tower: Dictionary = towers[key]
 		var attachments: Array = tower.get("attachments", [])
-		var signature: String = str(tower.get("number", 1)) + "/" + str(attachments) + "/" + str(tower.get("level", 1))
+		var level := BattleArt.tier(run,tower)
+		var signature: String = str(tower.get("number", 1)) + "/" + str(attachments) + "/" + str(level)
 		if not _tower_nodes.has(key) or str(_tower_nodes[key].get("signature", "")) != signature:
 			if _tower_nodes.has(key):
 				(_tower_nodes[key]["node"] as Node3D).queue_free()
@@ -651,11 +663,24 @@ func _sync_towers(dt: float) -> void:
 		entry["recoil"] = recoil
 		(entry["barrel"] as Node3D).position.z = 0.25 - (0.0 if reduced_motion else recoil * 0.16)
 		var cap: MeshInstance3D = entry.cap
-		var charge := 0.0
-		if not reduced_motion and run.phase == "battle" and not attachments.is_empty() and float(tower.cooldown) > 0:
-			charge = 1.0 - smoothstep(0.0,0.22,float(tower.cooldown))
-		cap.scale.y = 0.06 + charge*0.065
+		var charge := BattleArt.windup(tower,level) if not reduced_motion and run.phase == "battle" else 0.0
+		head.position.y += charge*0.086
+		head.scale = Vector3(1.0+charge*0.10,1.0-charge*0.12,1.0+charge*0.10)
+		cap.scale.y = 0.06 + charge*0.13
 		cap.material_override = _material(BloomArt.LIGHT,true) if charge > 0.6 else entry.cap_material
+		if entry.leaves != null:
+			var leaves: Node3D = entry.leaves
+			var release := 0.0 if reduced_motion else recoil*0.21
+			leaves.scale = Vector3(1.0-charge*0.21+release,1.0+charge*0.35,1.0)
+		var bloom := BattleArt.flowering(_clock-_flower_clock,int(key)) if not reduced_motion and run.phase in ["loot","won"] else 0.0
+		if bloom > 0.001:
+			if entry.flower == null:
+				entry.flower = BattleArt.make_sprig(self,head,BattleArt.flower(_family(int(tower.number))))
+				entry.flower.position.y = 0.15
+			entry.flower.scale = Vector3.ONE*bloom
+		elif entry.flower != null:
+			entry.flower.queue_free()
+			entry.flower = null
 
 func _build_tower(cell: int, tower: Dictionary, signature: String) -> Dictionary:
 	var color: Color = _family(int(tower.get("number", 1)))
@@ -698,10 +723,11 @@ func _build_tower(cell: int, tower: Dictionary, signature: String) -> Dictionary
 	barrel.position.z = 0.25
 	_box(barrel, Vector3.ZERO, Vector3(0.12, 0.12, 0.39), Color("304d5c"))
 	_box(barrel, Vector3(0, 0, 0.22), Vector3(0.16, 0.15, 0.055), color, true)
-	var level: int = int(tower.get("level", 1))
+	var level := BattleArt.tier(run,tower)
+	var leaves: Node3D = BattleArt.make_sprig(self,head,BattleArt.leaves(level,color)) if level > 1 else null
 	for j: int in range(mini(level - 1, 4)):
 		_box(body, Vector3(-0.25 + float(j) * 0.15, 0.20, 0.29), Vector3(0.065, 0.045, 0.04), Color("ffe6a3"), true)
-	return {"node":node, "body":body, "cap":cap, "cap_material":cap.material_override, "seed":seed_node, "head":head, "barrel":barrel, "signature":signature, "recoil":0.0, "layers":layers, "head_y":head_y}
+	return {"node":node, "body":body, "cap":cap, "cap_material":cap.material_override, "seed":seed_node, "head":head, "barrel":barrel, "signature":signature, "recoil":0.0, "layers":layers, "head_y":head_y, "leaves":leaves, "flower":null}
 
 func _module(parent: Node3D, kind: String, y: float) -> void:
 	var color: Color = MODULE_COLORS.get(kind, Color("ffb5d5"))
@@ -745,7 +771,7 @@ func _sync_enemies(dt: float) -> void:
 			_enemy_nodes[id] = _build_enemy(enemy)
 		var entry: Dictionary = _enemy_nodes[id]
 		var node: Node3D = entry["node"]
-		var pos: Vector2 = enemy.get("pos", Vector2.ZERO)
+		var pos: Vector2 = run.display_position(enemy)
 		var target: Vector3 = Vector3(pos.x - 4.0, 0.0, pos.y - 4.0)
 		var previous: Vector3 = node.position
 		node.position = target
@@ -753,7 +779,12 @@ func _sync_enemies(dt: float) -> void:
 		var movement: Vector3 = target - previous
 		if movement.length_squared() > 0.000001:
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(movement.x, movement.z), minf(1.0, dt * 12.0))
+		if enemy.has("wild") or enemy.get("spore",false): WildBossArt.sync(self,entry,enemy)
 		var ratio: float = EnemyHealth.ratio(enemy)
+		var plates: Node3D = entry.get("plates")
+		if plates != null and plates.visible and ratio < 0.5:
+			plates.visible = false
+			if not reduced_motion: BattleArt.shed_plate(self,node.position,node.rotation.y)
 		var bar: MeshInstance3D = entry["bar"]
 		# Keep one shared surface square to the camera, independent of enemy yaw.
 		# Track and fill are pixels in the same quad, never overlapping 3D boxes.
@@ -791,22 +822,28 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 		color = Color("d06cdd")
 	var body: Node3D = Node3D.new()
 	node.add_child(body)
-	_box(body, Vector3(0, 0.16, 0), Vector3(0.34, 0.26, 0.38), color.darkened(0.35))
-	_box(body, Vector3(0, 0.33, 0), Vector3(0.28, 0.12, 0.27), color)
-	_box(body, Vector3(0, 0.21, 0.21), Vector3(0.22, 0.075, 0.035), Color("ffdaa6"), true)
-	for x: float in [-0.22, 0.22]:
-		_box(body, Vector3(x, 0.08, 0.10), Vector3(0.10, 0.12, 0.13), Color("513c4b"))
-		_box(body, Vector3(x, 0.08, -0.12), Vector3(0.10, 0.12, 0.13), Color("513c4b"))
-	if kind == "tank" or kind == "armored" or kind == "boss":
-		for x: float in [-0.23, 0.23]:
-			_box(body, Vector3(x, 0.26, 0), Vector3(0.12, 0.25, 0.43), color)
-	if kind == "boss":
-		body.scale = Vector3.ONE * 1.45
-		_box(body,Vector3(0,0.435,0),Vector3(0.41,0.055,0.09),BloomArt.CROWN,true)
-		_box(body,Vector3(0,0.535,0),Vector3(0.093,0.18,0.093),BloomArt.CROWN,true)
-		_box(body,Vector3(0,0.31,0.18),Vector3(0.105,0.105,0.105),Color("ffd782"),true)
-		for x: float in [-0.16, 0.16]:
-			_box(body, Vector3(x, 0.5, 0), Vector3(0.09, 0.25, 0.09), Color("f6d5ff"), true)
+	var plates: Node3D = null
+	if not enemy.has("wild") and not enemy.get("spore",false):
+		_box(body, Vector3(0, 0.16, 0), Vector3(0.34, 0.26, 0.38), color.darkened(0.35))
+		_box(body, Vector3(0, 0.33, 0), Vector3(0.28, 0.12, 0.27), color)
+		_box(body, Vector3(0, 0.21, 0.21), Vector3(0.22, 0.075, 0.035), Color("ffdaa6"), true)
+		for x: float in [-0.22, 0.22]:
+			_box(body, Vector3(x, 0.08, 0.10), Vector3(0.10, 0.12, 0.13), Color("513c4b"))
+			_box(body, Vector3(x, 0.08, -0.12), Vector3(0.10, 0.12, 0.13), Color("513c4b"))
+		if kind == "tank" or kind == "armored":
+			plates = Node3D.new()
+			plates.visible = EnemyHealth.ratio(enemy) >= 0.5
+			body.add_child(plates)
+		if plates != null or kind == "boss":
+			for x: float in [-0.23, 0.23]:
+				_box(plates if plates != null else body, Vector3(x, 0.26, 0), Vector3(0.12, 0.25, 0.43), color)
+		if kind == "boss":
+			body.scale = Vector3.ONE * 1.45
+			_box(body,Vector3(0,0.435,0),Vector3(0.41,0.055,0.09),BloomArt.CROWN,true)
+			_box(body,Vector3(0,0.535,0),Vector3(0.093,0.18,0.093),BloomArt.CROWN,true)
+			_box(body,Vector3(0,0.31,0.18),Vector3(0.105,0.105,0.105),Color("ffd782"),true)
+			for x: float in [-0.16, 0.16]:
+				_box(body, Vector3(x, 0.5, 0), Vector3(0.09, 0.25, 0.09), Color("f6d5ff"), true)
 	var bar := MeshInstance3D.new()
 	bar.name = "HealthBar"
 	var quad := QuadMesh.new()
@@ -850,7 +887,7 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 	node.add_child(ice)
 	for x: float in [-0.18,0.18]:
 		_box(ice,Vector3(x,0.05,0.14),Vector3(0.145,0.15,0.145),Color("a9e7ff"),true)
-	return {"node":node, "body":body, "ice":ice, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
+	return {"node":node, "body":body, "plates":plates, "ice":ice, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
 
 func _build_route(route: Array) -> void:
 	_route_markers.clear()
@@ -941,8 +978,14 @@ func play_event(event: Dictionary) -> void:
 	match kind:
 		"bloom":
 			if not reduced_motion:
-				_ring(pos,BloomArt.LEAF,1.58,0.42)
-				_burst(pos,BloomArt.CROWN,15,1.05)
+				var shape := int(event.get("shape",0))
+				if shape == 0:
+					_ring(pos,BloomArt.LEAF,1.58,0.42)
+					_burst(pos,BloomArt.CROWN,15,1.05)
+				else:
+					var axis := Vector3.RIGHT if shape == 1 else Vector3.BACK
+					for d in [-3,0,3]:
+						_burst(pos+axis*d,BloomArt.THORN if shape == 1 else BloomArt.BUD,5,0.65)
 		"grid_complete":
 			if not reduced_motion:
 				_ring(Vector3.ZERO,BloomArt.CROWN,5.72,0.72)
@@ -968,8 +1011,15 @@ func play_event(event: Dictionary) -> void:
 			_ring(pos,color,0.7,0.45)
 			_refresh_range()
 		"upgrade":
-			_burst(pos + Vector3(0, 0.55, 0), Color("ffd694"), 15, 1.1)
-			_ring(pos, Color("ffd694"), 1.1, 0.65)
+			if event.has("number") and run != null:
+				for key in run.towers:
+					if int(run.towers[key].number) != int(event.number): continue
+					var base := _cell_pos(key)
+					_burst(base+Vector3.UP*0.62,color,5,0.56)
+					if not reduced_motion: _ring(base,color,0.52,0.46)
+			else:
+				_burst(pos + Vector3(0, 0.55, 0), Color("ffd694"), 15, 1.1)
+				if not reduced_motion: _ring(pos, Color("ffd694"), 1.1, 0.65)
 			_refresh_range()
 		"shot":
 			var target: Vector2 = event.get("target", Vector2(4, 4))
@@ -986,7 +1036,12 @@ func play_event(event: Dictionary) -> void:
 			_beams.append({"node":beam,"life":0.11,"max_life":0.11})
 			if not reduced_motion: _burst(target3, color, 1, 0.30)
 		"hit":
-			if not reduced_motion: _burst(pos + Vector3(0, 0.23, 0), color, 1, 0.3)
+			if reduced_motion: return
+			if _clock-_heavy_clock >= BattleArt.BURST_GAP and BattleArt.heavy_hit(event):
+				_heavy_clock = _clock
+				BattleArt.heavy_burst(self,pos+Vector3.UP*0.29,color)
+			else:
+				_burst(pos+Vector3.UP*0.23,color,1,0.3)
 		"blink":
 			if reduced_motion: return
 			var start: Vector2 = event.origin
@@ -1008,7 +1063,8 @@ func play_event(event: Dictionary) -> void:
 			_ring(pos,color,0.72,0.35)
 		"kill":
 			if event.get("kind") == "boss" and not reduced_motion:
-				_burst(pos+Vector3.UP*0.42,BloomArt.CROWN,21,1.42)
+				BattleArt.crown_burst(self,pos+Vector3.UP*0.55)
+				_burst(pos+Vector3.UP*0.42,BloomArt.CROWN,14,1.42)
 				_ring(pos,Color("dda0f1"),1.65,0.58)
 			_burst(pos + Vector3(0, 0.2, 0), Color("f3b883"), 5, 0.85)
 			_burst(pos + Vector3(0, 0.3, 0), Color("b89be8"), 3, 1.2)
@@ -1019,6 +1075,7 @@ func play_event(event: Dictionary) -> void:
 			_burst(pos + Vector3(0, 0.6, 0), Color("ffd48b"), 24, 2.0)
 			_ring(pos, Color("ffd48b"), 2.5, 0.8)
 		"phase":
+			_flower_clock = _clock if event.get("phase") in ["loot","won"] and not reduced_motion and run.wave_damage == 0 else -2.0
 			_last_board = ""
 			if str(run.get("phase")) != "solve": _clear_seed_plantings()
 			if event.get("phase") == "prep" and not run.recent_moves.is_empty() and not reduced_motion:
