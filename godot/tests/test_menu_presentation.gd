@@ -97,6 +97,7 @@ func exercise() -> void:
 		root.size = window_size
 		root.position = Vector2i.ZERO
 		scene = load("res://scenes/main.tscn").instantiate()
+		scene.run_save.file_path = "user://presentation-%d.json" % Time.get_ticks_usec()
 		root.add_child(scene)
 		await frames(10)
 		scene.muted = true
@@ -106,6 +107,8 @@ func exercise() -> void:
 		check(scene.overlay.get_meta("settings_root","") == "setup" and not scene.has_active_run,"Visible title Settings works before starting a campaign")
 		check_modal("Settings")
 		await click(button_by_text(scene.overlay,"Back"))
+		check(root.gui_get_focus_owner() == button_by_text(scene.overlay,"Settings"),"Settings returns focus to its entry point")
+		await click(button_by_text(scene.overlay,"Customize"))
 		for prefix in ["Campaign","Free play","Locked in","Start run"]:
 			check(exposed(button_by_text(scene.overlay,prefix)),"Setup exposes "+prefix+" without scrolling")
 		var keypad: Button = button_by_text(scene.overlay,"Keypad")

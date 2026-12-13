@@ -115,10 +115,15 @@ func button_text(prefix: String) -> Button:
 func exercise() -> void:
 	root.size = Vector2i(1280,800)
 	scene = load("res://scenes/main.tscn").instantiate()
+	scene.run_save.file_path = "user://touch-start-%d.json" % Time.get_ticks_usec()
 	root.add_child(scene)
 	await frames(6)
 	scene.muted = true
 	scene.sound.set_muted(true)
+	var customize := button_text("Customize a new run")
+	await show_control(customize)
+	await tap(point(customize))
+	await frames()
 	scene.seed_input.text = "12345"
 	check(Input.is_emulating_mouse_from_touch(),"Native touch must generate mouse input for ordinary GUI controls")
 	var start: Button = button_text("Start run")

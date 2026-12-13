@@ -94,7 +94,7 @@ func start(game) -> void:
 	marker.show()
 	target_cell = next_blank()
 	host._select(target_cell,false,false)
-	host._close_overlay()
+	host._dismiss_menu()
 	observe()
 
 func next_blank() -> int:
@@ -184,7 +184,7 @@ func instruction() -> String:
 			if host.controller_used and not host._controller_pointer_active():
 				return clue + host._controller_hint(" Press A to open numbers." if host._controller_number_cell < 0 else " Choose %d, then press A." % digit)
 			return clue + " Pick %d below to grow a tower." % digit
-		2: return "Your latest answer bent the gold route. Plant more, or choose Prepare defense to lock it."
+		2: return "Plant more, or choose Prepare defense to reveal the gold path your answers shaped."
 		3:
 			if not needs_module(): return "No spare modules to fit. Launch the wave."
 			if host.dock.is_open():

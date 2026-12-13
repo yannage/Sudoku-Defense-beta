@@ -15,6 +15,7 @@ func _initialize() -> void:
 	_verify_forecast(15,24,8)
 	_verify_forecast(20,27,12)
 	_verify_campaign_schedule()
+	_verify_bloom_schedule()
 	_verify_mid_campaign_resume()
 	_verify_late_gravity_recovery()
 	_verify_r15_resume()
@@ -49,6 +50,9 @@ func _check(ok: bool, message: String) -> void:
 func _new(round_no: int, seed_value: int = 1023, combat: String = "hard") -> DefenseRun:
 	var run: DefenseRun = Run.new()
 	run.new_run(seed_value,{"mode":"locked","puzzle_difficulty":"hard","combat_difficulty":combat})
+	# Preserve regression comparisons between legacy Hard Siege versions.
+	# The modern encounter path is covered in _verify_bloom_schedule().
+	run.modern = false
 	run.round_no = round_no
 	run._new_board()
 	return run
@@ -131,6 +135,39 @@ func _verify_campaign_schedule() -> void:
 			var normal := _new(stage,1023,difficulty)
 			var neutral := normal.wave_forecast()
 			_check(neutral.slots.is_empty() and neutral.encounter_note.is_empty(),"Neither easier difficulty adopts the Hard-only schedule")
+
+func _verify_bloom_schedule() -> void:
+	# Keep the original roster and distinct shield/jump plans while
+	# tightening the gaps and moving the heavy unit off the final slot.
+	for difficulty in ["easy","medium","hard"]:
+		var run := Run.new()
+		run.new_run(1023,{"combat_difficulty":difficulty})
+		for stage in range(1,51):
+			run.round_no = stage
+			run.phase = "solve"
+			run.advance_phase()
+			var forecast := run.wave_forecast()
+			var total := int(forecast.count)
+			var gaps := 0
+			var bosses := 0
+			var last_start := 0.35
+			_check(forecast.pack_count == (3 if total >= 21 else 2),"Two or three packs, based on roster")
+			_check(forecast.boss_early == forecast.boss,"Every boss is supported by followers")
+			_check(forecast.slots.is_empty() == (difficulty != "hard"),"Hard Siege has the special plans")
+			run.advance_phase()
+			for i in range(total):
+				var interval := run._spawn()
+				var enemy: Dictionary = run.enemies.back()
+				if i < total-1: last_start += interval
+				if interval >= 0.95: gaps += 1
+				if enemy.kind == "boss":
+					bosses += 1
+					_check(i < total-1,"A boss never trails the final group")
+				if difficulty == "hard":
+					var slot: Dictionary = forecast.slots[i]
+					_check(slot.kind == enemy.kind and is_equal_approx(slot.delay_after,interval) and is_equal_approx(enemy.speed,slot.speed) and is_equal_approx(enemy.hp,slot.health),"Bloom forecast matches live Hard stats and timing")
+			_check(gaps == forecast.pack_count-1 and last_start < 11.5,"Short breaks divide the planned packs")
+			_check(bosses == (1 if stage % 5 == 0 else 0),"One boss every fifth round")
 
 func _verify_mid_campaign_resume() -> void:
 	var previous := _new(44)

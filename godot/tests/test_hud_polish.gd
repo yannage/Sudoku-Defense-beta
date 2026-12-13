@@ -77,6 +77,7 @@ func count_copy() -> void:
 	scene.last_phase = "battle"
 	scene.run.enemies.clear()
 	scene.run.spawned = scene.run.spawn_total-1
+	scene.run.modern = false # Legacy saves retain the 45s cutoff, tested below.
 	scene.run._spawn()
 	scene._refresh()
 	check(scene.phase_detail.text.contains("1 tower active"),"Battle HUD uses singular active tower")

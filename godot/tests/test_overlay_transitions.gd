@@ -102,6 +102,7 @@ func make_scene(size: Vector2i, start_run := true) -> void:
 	check(not scene.steam_platform.get_status().available,"Real Steam is disabled")
 	check(scene.achievements.store.file_path.begins_with(base),"Achievement profile is inside isolated base")
 	if not start_run: return
+	await activate("Customize")
 	scene.seed_input.text = "784217"
 	await activate("Start run")
 	check(scene.has_active_run and not scene.menu_open,"A starts the seeded synthetic run")
@@ -184,6 +185,7 @@ func overlay_cycle(size: Vector2i) -> void:
 	check(snapshot() == initial,label+" Repeated cancel cannot alter restored run")
 	await press(JOY_BUTTON_START)
 	await activate("New run")
+	await activate("Extras")
 	await activate("Guided first round")
 	await press(JOY_BUTTON_START)
 	await activate("Skip guide / return")
@@ -192,6 +194,7 @@ func overlay_cycle(size: Vector2i) -> void:
 func initial_menu_practice() -> void:
 	await make_scene(Vector2i(1280,800),false)
 	check(not scene.has_active_run and scene.menu_open,"Fresh setup has no active run")
+	await activate("Extras")
 	await activate("Guided first round")
 	check(scene.tutorial.active,"Fresh setup can enter guide with controller")
 	await press(JOY_BUTTON_START)

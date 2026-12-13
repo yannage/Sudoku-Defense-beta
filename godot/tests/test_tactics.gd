@@ -51,6 +51,11 @@ func _plant(run: RefCounted, count: int) -> void:
 
 func _test_forecasts() -> void:
 	var run = _game()
+	# Exercise the legacy no-plan snapshot independently of newly
+	# launched formations. Modern schedules have dedicated checks.
+	var previous: Dictionary = run.save_data()
+	previous.state.erase("bloom")
+	_check(run.load_data(previous) and not run.modern,"Old saves retain the classic wave rules")
 	var kinds: Array[String] = ["grunt","runner","swarm","tank","boss"]
 	# Independent snapshots of the pre-0.3.14 tuning catch shared-blueprint drift.
 	var difficulty_factors: Dictionary = {
@@ -65,8 +70,8 @@ func _test_forecasts() -> void:
 			# These two Hard-only plans have dedicated timing, forecast, and resume coverage.
 			if difficulty == "hard" and round_no in [5,10]: continue
 			run.round_no = round_no
-			# Also verify the old Round 15 behavior for saves already in combat.
-			run.phase = "battle" if difficulty == "hard" and round_no == 15 else "prep"
+			# The original active wave has no battle plan version.
+			run.phase = "battle"
 			for corruption in [0,1,7]:
 				run.corruption = corruption
 				run.enemies.clear()
@@ -242,7 +247,7 @@ func _test_priority_saves() -> void:
 	for index in range(cells.size()): run.set_target_priority(cells[index],priorities[index%3])
 	run.advance_phase()
 	run.advance_phase()
-	run.update(6.0)
+	run.update(1.5)
 	var saved: Dictionary = JSON.parse_string(JSON.stringify(run.save_data()))
 	var restored = Run.new()
 	_check(restored.load_data(saved),"Mixed-priority mid-battle save loads")

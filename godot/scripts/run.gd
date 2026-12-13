@@ -92,6 +92,21 @@ const HARD_ENCOUNTERS_V5 := {
 }
 const WRONG_GUESS_PENALTY_SECONDS: float = 5.0
 
+# Version the whole campaign, not just the current formation. An existing
+# 0.3.39 save keeps its original income, speed, targeting and rewards.
+var modern := true
+var gear_presets: Dictionary = {}
+var bloom_box := -1
+var bloom_used := false
+var bloom_hits := 0
+var bloom_remaining := 0.0
+var wave_damage := 0
+var wave_leaks: Dictionary = {}
+const BLOOM_TIME := 2.0
+const BLOOM_COLOR := Color("83e7c1")
+const VOLLEY_WINDOW := 0.48
+const SHARED_HIT_FACTOR := 0.32
+
 var phase: String = "solve"
 var round_no: int = 1
 var max_rounds: int = 50
@@ -251,6 +266,8 @@ func retry_options() -> Dictionary:
 	return options
 
 func new_run(run_seed: int, options: Dictionary = {}) -> void:
+	modern = true
+	gear_presets = {}
 	seed_value = run_seed
 	rng.seed = run_seed
 	mode = str(options.get("mode", "campaign"))
@@ -294,6 +311,12 @@ func _id() -> int:
 	return result
 
 func _new_board() -> void:
+	bloom_box = -1
+	bloom_used = false
+	bloom_hits = 0
+	bloom_remaining = 0.0
+	wave_damage = 0
+	wave_leaks = {}
 	achievement_stats.current_round = AchievementFacts.new_round(round_no)
 	var puzzle: Dictionary = Sudoku.make_puzzle(seed_value + round_no * 7919, puzzle_difficulty)
 	board.assign(puzzle.board)
@@ -395,6 +418,9 @@ func place(cell: int, number: int) -> Dictionary:
 		if not _hinting:
 			combo += 1
 			var earned: int = 3 + mini(3, (combo - 1) / 3) + (1 if puzzle_difficulty == "hard" else 0)
+			# A better solve still buys more options. The first nine placements
+			# carry most of the spendable reward, with the score combo unchanged.
+			if modern and round_solved > 9: earned = 1
 			credits += earned
 			score += 100 + mini(300, (combo - 1) * 25)
 			_emit("reward", {"cell":cell,"pos":cell_position(cell),"text":"+%d credits" % earned,"color":Color("ffe188")})
@@ -403,7 +429,12 @@ func place(cell: int, number: int) -> Dictionary:
 		_check_units(cell, not _hinting)
 		AchievementFacts.maximum(achievement_stats,"combo",combo)
 		_achievement_board()
-		if phase == "solve": _build_route()
+		if phase == "solve":
+			_build_route()
+			if not board.has(0):
+				_emit("grid_complete",{"cell":cell,"pos":cell_position(cell),"color":BLOOM_COLOR,"text":"Grid complete!"})
+		elif modern and bloom_box < 0 and not bloom_used:
+			_recommend_bloom()
 	return _ok("Emergency tower planted. Corruption gives later enemies more health." if illegal else "Seed planted. Select it to add modules or upgrade.", {"cell":cell,"illegal":illegal})
 
 func _check_units(cell: int, award: bool) -> void:
@@ -425,9 +456,10 @@ func _check_units(cell: int, award: bool) -> void:
 			if award:
 				AchievementFacts.count(achievement_stats,"completed_rows" if key.begins_with("r") else ("completed_columns" if key.begins_with("c") else "completed_boxes"))
 				AchievementFacts.earn(achievement_stats,"SD_FIRST_UNIT")
-				credits += 8
+				var award_value := 2 if modern else 8
+				credits += award_value
 				score += 300
-				_emit("reward", {"cell":cell,"pos":cell_position(cell),"text":"Unit complete · +8","color":Color("ffe188")})
+				_emit("reward", {"cell":cell,"pos":cell_position(cell),"text":"Unit complete · +%d" % award_value,"color":Color("ffe188")})
 
 func hint(cell: int = -1) -> Dictionary:
 	if phase != "solve": return _fail("Hints are available during solve.")
@@ -457,6 +489,7 @@ func advance_phase() -> Dictionary:
 		phase = "prep"
 		timer = 0.0
 		_build_route()
+		if modern: _recommend_bloom()
 		_emit("phase", {"phase":phase,"text":"Prepare · equip your towers","solve_time_expired":expired})
 		return _ok("Equip modules and upgrade towers, then launch the wave.")
 	if phase == "prep":
@@ -465,7 +498,12 @@ func advance_phase() -> Dictionary:
 		spawned = 0
 		spawn_total = int(wave_stats().count)
 		_battle_plan_version = _upcoming_plan_version(spawn_total)
-		_spawn_clock = 0.6
+		_spawn_clock = 0.35 if modern else 0.6
+		if modern:
+			if not bloom_boxes().has(bloom_box): _recommend_bloom()
+			# The Prepare animation already grew the planted towers. Enter
+			# combat ready even when launch is pressed immediately.
+			for tower: Dictionary in towers.values(): tower.growth = 1.0
 		battle_time = 0.0
 		enemies.clear()
 		_emit("phase", {"phase":phase,"text":"DEFEND THE GRID","color":Color("ffae68")})
@@ -827,10 +865,111 @@ func position_on_route(progress: float) -> Vector2:
 	var span: float = _route_distances[index] - _route_distances[index-1]
 	return route[index-1].lerp(route[index],(distance-_route_distances[index-1]) / span if span > 0.0 else 0.0)
 
+# The gold path runs on tile boundaries, so adjacent boxes can both cover
+# the same edge. Require a real stretch of the lane, not a corner touch.
+func bloom_center(box_index: int) -> Vector2:
+	return Vector2(box_index % 3 * 3 + 1, box_index / 3 * 3 + 1)
+
+func bloom_covers(box_index: int, pos: Vector2) -> bool:
+	if box_index < 0 or box_index > 8: return false
+	var delta := (bloom_center(box_index) - pos).abs()
+	return delta.x <= 1.51 and delta.y <= 1.51
+
+func _box_of(cell: int) -> int:
+	return (cell / 27) * 3 + (cell % 9) / 3
+
+func _bloom_path_length(box_index: int) -> float:
+	var center := bloom_center(box_index)
+	var total := 0.0
+	for i in range(1,route.size()):
+		var a := (route[i-1] - center).clamp(Vector2(-1.5,-1.5),Vector2(1.5,1.5))
+		var b := (route[i] - center).clamp(Vector2(-1.5,-1.5),Vector2(1.5,1.5))
+		if a == b: continue
+		var mid := (route[i-1] + route[i]) * 0.5
+		if (a.x == b.x and absf(mid.x - center.x) <= 1.51) or (a.y == b.y and absf(mid.y - center.y) <= 1.51):
+			total += a.distance_to(b)
+	return total
+
+func bloom_boxes() -> Array[int]:
+	var boxes: Array[int] = []
+	if not modern: return boxes
+	# A seed anchors its whole box. Bloom needs no gear and extending
+	# a tower's range never changes which boxes can hold the roots.
+	for cell: int in towers:
+		if towers[cell].illegal: continue
+		var index := _box_of(cell)
+		if not boxes.has(index): boxes.append(index)
+	for index in boxes.duplicate():
+		if _bloom_path_length(index) < 0.25: boxes.erase(index)
+	boxes.sort()
+	return boxes
+
+func prep_blink_landing() -> Vector2:
+	var stats := wave_stats()
+	var version := _battle_plan_version if phase == "battle" else _upcoming_plan_version(int(stats.count))
+	var encounter := _encounter_for(version,int(stats.count))
+	if not encounter.get("slots",[]).has("blink_runner"): return Vector2(-99,-99)
+	return position_on_route(_blink_landing_for(encounter,route_length))
+
+func _recommend_bloom() -> void:
+	bloom_box = -1
+	var best := -1.0
+	var landing := prep_blink_landing()
+	for index in bloom_boxes():
+		# Prefer the entry or a jump landing. Never read enemy HP, the
+		# solution, future RNG, the player's budget or their solve speed.
+		var weight := _bloom_path_length(index)
+		if bloom_covers(index,route[0]): weight += 6.0
+		if bloom_covers(index,landing): weight += 5.5
+		if weight > best:
+			best = weight
+			bloom_box = index
+
+func set_bloom(box_index: int) -> Dictionary:
+	if not modern or phase not in ["prep","battle"]: return _fail("Set Bloom in Prepare or during the wave.")
+	if bloom_used: return _fail("Bloom already fired this wave.")
+	if not bloom_boxes().has(box_index): return _fail("Choose a planted box on the gold route.")
+	bloom_box = box_index
+	return _ok("Bloom set in box %d." % (bloom_box+1),{"box":bloom_box})
+
+func bloom_trigger_label() -> String:
+	return "Runner, tank or boss"
+
+func _bloom_tick(dt: float) -> void:
+	bloom_remaining = maxf(0.0,bloom_remaining-dt)
+	if bloom_box < 0 or (bloom_used and bloom_remaining <= 0.0): return
+	var just_fired := false
+	if not bloom_used:
+		for enemy in enemies:
+			if float(enemy.hp) <= 0.0 or enemy.kind not in ["tank","runner","boss"]: continue
+			if not bloom_covers(bloom_box,enemy.pos): continue
+			bloom_used = true
+			bloom_remaining = BLOOM_TIME
+			just_fired = true
+			break
+	if not bloom_used: return
+	# Each enemy can take one hit on entering the roots. A bodyguard at
+	# the front of a pack can't consume the effect before the pack arrives.
+	var burst := float(wave_stats().health)*0.85
+	for enemy in enemies:
+		if float(enemy.hp) <= 0.0 or enemy.get("rooted",false) or not bloom_covers(bloom_box,enemy.pos): continue
+		enemy.rooted = true
+		enemy.slow_time = maxf(float(enemy.slow_time),BLOOM_TIME)
+		enemy.slow = minf(float(enemy.slow),0.40)
+		bloom_hits += 1
+		_damage(enemy,burst,BLOOM_COLOR)
+	if just_fired:
+		_emit("bloom",{"box":bloom_box,"pos":bloom_center(bloom_box),"text":"Bloom!","color":BLOOM_COLOR,"hits":bloom_hits})
+
 func wave_stats() -> Dictionary:
 	var stage: int = round_no - 1
 	var difficulty: Dictionary = DIFFICULTIES[combat_difficulty]
-	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count)),"spawn_interval":maxf(0.35,0.94 - stage*0.0105),"boss":round_no%5 == 0}
+	var count := roundi((12.0 + floorf(round_no * 0.58)) * float(difficulty.count))
+	var packs := 3 if count >= 21 else 2
+	var cadence := maxf(0.35,0.94 - stage*0.0105)
+	if modern:
+		cadence = minf(0.65, (8.8 if round_no % 5 == 0 else 7.7) / float(count))
+	return {"health":28.0 * (1.0 + 0.12 * stage) * pow(1.025,stage) * float(difficulty.hp),"speed":(1.0 + minf(0.55,stage*0.011)) * float(difficulty.speed),"count":count,"spawn_interval":cadence,"pack_count":packs if modern else 0,"boss":round_no%5 == 0}
 
 func _upcoming_plan_version(total: int) -> int:
 	if combat_difficulty != "hard": return 0
@@ -840,7 +979,14 @@ func _upcoming_plan_version(total: int) -> int:
 	return ENCOUNTER_PLAN_V6 if not _encounter_for(ENCOUNTER_PLAN_V6,total).is_empty() else 0
 
 func _encounter_for(plan_version: int, total: int) -> Dictionary:
-	return _encounter_for_state(plan_version,total,round_no,combat_difficulty)
+	var encounter := _encounter_for_state(plan_version,total,round_no,combat_difficulty)
+	if modern and plan_version == ENCOUNTER_PLAN_V5 and round_no == 5 and not encounter.is_empty():
+		# Preserve both shield relays while bringing the boss out with the
+		# second group. Copy before altering the historic encounter.
+		encounter = encounter.duplicate(true)
+		encounter.slots[16] = encounter.slots[9]
+		encounter.slots[9] = "boss"
+	return encounter
 
 func _encounter_for_state(plan_version: int, total: int, round_number: int, difficulty: String) -> Dictionary:
 	if difficulty != "hard": return {}
@@ -936,7 +1082,7 @@ func wave_forecast() -> Dictionary:
 	for kind: String in ["grunt","runner","swarm","tank","shield_escort","blink_runner","boss"]:
 		if grouped.has(kind): groups.append(grouped[kind])
 	return {"count":total,"boss":bool(stats.boss),"corruption_multiplier":1.0+corruption*0.075,"groups":groups,"spawn_interval":float(stats.spawn_interval),
-		"encounter_note":str(encounter.get("note","")),"boss_early":bool(stats.boss) and not encounter.is_empty() and encounter.slots.find("boss") < total-1,"slots":slots}
+		"pack_count":stats.pack_count,"encounter_note":str(encounter.get("note","")),"boss_early":bool(stats.boss) and (modern or (not encounter.is_empty() and encounter.slots.find("boss") < total-1)),"slots":slots}
 
 # One deterministic description feeds both the preview and live spawning.
 func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dictionary = {}) -> Dictionary:
@@ -951,17 +1097,38 @@ func _enemy_blueprint(index: int, total: int, stats: Dictionary, encounter: Dict
 			role = kind
 			kind = "runner"
 	else:
-		kind = _legacy_enemy_kind(index,total,bool(stats.boss))
+		var source_index := index
+		if modern and stats.boss:
+			var earlier := total/2
+			if index == earlier: source_index = total-1
+			elif index == total-1: source_index = earlier
+		kind = _legacy_enemy_kind(source_index,total,bool(stats.boss))
 	var hp_factors: Dictionary = {"boss":5.0,"tank":2.3,"runner":0.72,"swarm":0.58,"grunt":1.0}
 	var speed_factors: Dictionary = {"boss":0.47,"tank":0.57,"runner":1.4,"swarm":0.95,"grunt":0.82}
 	var hp: float = float(stats.health) * float(hp_factors[kind]) * (1.0 + corruption*0.075)
 	var factor: float = float(speed_factors[kind])
 	if kind == "runner": factor = float(encounter.get("runner_factor",factor))
 	if role == "shield_escort": factor = float(encounter.get("escort_factor",0.95))
+	if modern:
+		# Shorter lane traversal keeps a surviving tank from spending half a
+		# minute alone. Pace is a function of the roster, never board power.
+		factor *= 1.7 if kind == "runner" else 2.20
+		if kind == "boss": factor = 1.40
+		elif kind == "tank" and role.is_empty(): factor = 1.52
 	var blueprint := {"kind":kind,"health":hp,"speed":float(stats.speed)*factor,"core_damage":_core_damage(kind)}
 	if not encounter.is_empty():
 		blueprint.delay_after = float(encounter.delays.get(index,stats.spawn_interval))
 		if not role.is_empty(): blueprint.role = role
+	if modern:
+		# Preserve authored relay gaps. Give the other enemies a short
+		# regrouping beat between packs, skipped when the route is clear.
+		var authored: Dictionary = encounter.get("delays",{})
+		blueprint.delay_after = minf(float(authored.get(index,stats.spawn_interval)),float(stats.spawn_interval))
+		for group in range(1,int(stats.pack_count)):
+			var boundary := ceili(float(group * total)/float(stats.pack_count))-1
+			while boundary > 0 and float(authored.get(boundary,1.0)) < 0.31:
+				boundary -= 1
+			if index == boundary: blueprint.delay_after = 1.0
 	return blueprint
 
 func _core_damage(kind: String) -> int:
@@ -1023,16 +1190,41 @@ func _try_blink(enemy: Dictionary, slow: float) -> void:
 	enemy.pos = position_on_route(landing)
 	_emit("blink", {"pos":enemy.pos,"origin":origin,"color":BLINK_COLOR})
 
+# A box with several attackers divides its fire first. Only duplicate
+# direct shots within one volley are reduced. A lone tower retains its
+# full Rapid effect, and upgrading the strongest tower always pays off.
+func _in_volley(enemy: Dictionary, box_key: String, cell: int) -> bool:
+	if not modern or not enemy.has("volleys"): return false
+	var burst: Array = enemy.volleys.get(box_key,[])
+	return not burst.is_empty() and int(burst[1]) != cell and battle_time - float(burst[0]) < VOLLEY_WINDOW
+
+func _volley_damage(enemy: Dictionary, cell: int, amount: float) -> float:
+	if not modern: return amount
+	var key := str(_box_of(cell))
+	if not enemy.has("volleys"): enemy.volleys = {}
+	if not _in_volley(enemy,key,cell):
+		enemy.volleys[key] = [battle_time,cell,amount]
+		return amount
+	var volley: Array = enemy.volleys[key]
+	var previous := float(volley[2])
+	volley[2] = maxf(previous,amount)
+	# Max hit plus a fraction of the rest, independent of tower iteration order.
+	return amount - minf(previous,amount)*(1.0-SHARED_HIT_FACTOR)
+
 func _select_target(tower: Dictionary, stats: Dictionary) -> Dictionary:
 	var origin: Vector2 = cell_position(int(tower.cell))
 	var priority: String = str(tower.get("target_priority","first"))
 	var target: Dictionary = {}
 	var best_metric: float = -INF
+	var cell := int(tower.cell)
+	var box_key := str(_box_of(cell))
 	for enemy in enemies:
 		if float(enemy.hp) <= 0.0: continue
 		var distance: float = (enemy.pos as Vector2).distance_to(origin)
 		if distance > float(stats.range): continue
 		var metric: float = float(enemy.progress)
+		if priority == "first" and _in_volley(enemy,box_key,cell) and metric < route_length * 0.86:
+			metric -= 3.0
 		if priority == "strongest": metric = float(enemy.hp)
 		elif priority == "nearest": metric = -distance
 		var tied: bool = not target.is_empty() and metric == best_metric
@@ -1086,7 +1278,7 @@ func _fire(tower: Dictionary, target: Dictionary, stats: Dictionary) -> void:
 	var direct_target: Dictionary = _intercept_direct(target,origin,float(stats.range))
 	tower.aim = direct_target.pos
 	_emit("shot", {"cell":cell,"pos":origin,"target":direct_target.pos,"number":tower.number,"kind":kind,"color":color,"height":0.5+tower.attachments.size()*0.18})
-	_damage(direct_target,float(stats.damage),color,false,cell)
+	_damage(direct_target,_volley_damage(direct_target,cell,float(stats.damage)),color,false,cell)
 	var frost: float = float(effects.get("frost",0.0))
 	if frost > 0.0 and float(target.hp)>0.0:
 		target.slow_time = 2.0
@@ -1170,6 +1362,8 @@ func _step(dt: float) -> void:
 	for effect in active_effects: effect.remaining = maxf(0.0,float(effect.remaining)-dt)
 	active_effects = active_effects.filter(func(effect: Dictionary) -> bool: return float(effect.remaining)>0.0)
 	_spawn_clock -= dt
+	if modern and spawned > 0 and enemies.is_empty():
+		_spawn_clock = minf(_spawn_clock,0.06)
 	if spawned < spawn_total and _spawn_clock <= 0.0:
 		_spawn_clock = _spawn()
 	var global_slow: float = 0.4 if _has_effect("freeze") else 1.0
@@ -1189,6 +1383,8 @@ func _step(dt: float) -> void:
 			enemy.hp = 0.0
 			var kind: String = str(enemy.kind)
 			var core_damage: int = _core_damage(kind)
+			wave_damage += core_damage
+			wave_leaks[kind] = int(wave_leaks.get(kind,0)) + 1
 			combat_report.core_damage += core_damage
 			combat_report.leaks[kind] = int(combat_report.leaks.get(kind,0))+1
 			AchievementFacts.count(achievement_stats,"leaks")
@@ -1201,6 +1397,7 @@ func _step(dt: float) -> void:
 		phase = "lost"
 		_emit("phase", {"phase":phase,"text":"THE CORE FELL","color":Color("ff7289")})
 		return
+	if modern: _bloom_tick(dt)
 	for tower: Dictionary in towers.values():
 		if float(tower.growth)<1.0: continue
 		tower.cooldown = float(tower.cooldown)-dt
@@ -1228,7 +1425,7 @@ func _finish_wave() -> void:
 			removed.append(cell)
 	for cell in removed: towers.erase(cell)
 	_achievement_wave()
-	last_wave_bonus = roundi((22.0 + round_no*2.0)*float(DIFFICULTIES[combat_difficulty].reward))
+	last_wave_bonus = roundi(((44.0 if modern else 22.0) + round_no*2.0)*float(DIFFICULTIES[combat_difficulty].reward))
 	credits += last_wave_bonus
 	score += roundi(500.0+health*10.0)
 	health = minf(max_health,health+3.0)
@@ -1251,6 +1448,11 @@ func save_data() -> Dictionary:
 		"settled":_settled,"rewarded_units":_rewarded_units.duplicate(),"locked_puzzle":_locked_puzzle,"locked_combat":_locked_combat,
 		"towers":[],"enemies":[],"route":[],"combat_report":combat_report.duplicate(true),"achievement_stats":achievement_stats.duplicate(true)
 	}
+	state.gear_presets = gear_presets.duplicate(true)
+	state.wave_damage = wave_damage
+	state.wave_leaks = wave_leaks.duplicate()
+	if modern:
+		state.bloom = {"box":bloom_box,"used":bloom_used,"hits":bloom_hits,"remaining":bloom_remaining}
 	# A missing field keeps already-launched saves on their original spawn schedule.
 	if _battle_plan_version != 0: state.battle_plan_version = _battle_plan_version
 	for tower: Dictionary in towers.values():
@@ -1318,11 +1520,46 @@ func load_data(data: Dictionary) -> bool:
 		if enemy.has("blink_ready") or enemy.has("blink_landing"):
 			if not saved_slots.has("blink_runner") or enemy.get("kind","") != "runner" or not enemy.get("blink_ready") is bool or not (enemy.get("blink_landing") is int or enemy.get("blink_landing") is float): return false
 			if not is_equal_approx(float(enemy.blink_landing),_blink_landing_for(saved_encounter,saved_route_length)): return false
+		if enemy.has("rooted") and not enemy.rooted is bool: return false
+		if enemy.has("volleys"):
+			if not enemy.volleys is Dictionary or enemy.volleys.size() > 9: return false
+			for key in enemy.volleys:
+				var volley: Variant = enemy.volleys[key]
+				if not volley is Array or volley.size() != 3: return false
+				for field in volley:
+					if typeof(field) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(field)): return false
+				if volley[0] < 0 or volley[0] > state.battle_time or volley[1] < 0 or volley[1] > 80 or volley[2] < 0: return false
 		if enemy.has("gravity_off_balance_until"):
 			var until: Variant = enemy.gravity_off_balance_until
 			if int(saved_plan) != ENCOUNTER_PLAN_V6 or int(state.round_no) < 21 or not (until is int or until is float): return false
 			if not is_finite(float(until)) or float(until) < 0.0 or float(until) > float(state.battle_time) + LATE_GRAVITY_OFF_BALANCE_SECONDS + 0.00001: return false
+	var bloom: Dictionary = {}
+	if state.has("bloom"):
+		if not state.bloom is Dictionary: return false
+		bloom = state.bloom
+		if not bloom.get("used") is bool: return false
+		for key in ["box","hits","remaining"]:
+			if typeof(bloom.get(key)) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(bloom[key])): return false
+		if float(bloom.box) != floorf(float(bloom.box)) or bloom.box < -1 or bloom.box > 8: return false
+		if bloom.hits < 0 or bloom.hits > state.spawn_total or float(bloom.hits) != floorf(float(bloom.hits)): return false
+		if bloom.remaining < 0.0 or bloom.remaining > BLOOM_TIME: return false
+		if not bloom.used and (bloom.hits > 0 or bloom.remaining > 0.0): return false
+		if bloom.used and (bloom.box == -1 or bloom.hits == 0): return false
 	# Everything below is assignment from a validated own-format save.
+	modern = state.has("bloom")
+	gear_presets = state.gear_presets.duplicate(true) if state.get("gear_presets") is Dictionary else {}
+	bloom_box = int(bloom.get("box",-1))
+	bloom_used = bool(bloom.get("used",false))
+	bloom_hits = int(bloom.get("hits",0))
+	bloom_remaining = float(bloom.get("remaining",0.0))
+	wave_damage = 0
+	wave_leaks = {}
+	if state.get("wave_leaks") is Dictionary:
+		for kind: String in ENEMY_KINDS:
+			var leaks: Variant = state.wave_leaks.get(kind,0)
+			if typeof(leaks) in [TYPE_INT,TYPE_FLOAT] and leaks > 0 and leaks <= 100:
+				wave_leaks[kind] = int(leaks)
+				wave_damage += int(leaks)*_core_damage(kind)
 	phase = str(state.phase)
 	round_no = int(state.round_no)
 	max_rounds = int(state.max_rounds)

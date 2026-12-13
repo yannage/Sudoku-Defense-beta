@@ -122,7 +122,9 @@ func eligibility() -> void:
 	fixture()
 	check(scene._cleanup_available(),"All spawned, living enemies, and 60 seconds allow optional acceleration")
 	scene.run.battle_time = 44.99
-	check(not scene._cleanup_available(),"Acceleration is unavailable before 45 battle seconds")
+	check(scene._cleanup_available(),"New games offer fast-forward after the final spawn without a 45-second wait")
+	scene.run.modern = false
+	check(not scene._cleanup_available(),"Classic campaigns retain their 45-second wait")
 	scene.run.battle_time = 45.0
 	check(scene._cleanup_available(),"Acceleration becomes available at 45 battle seconds")
 	scene.run.spawned -= 1
@@ -168,6 +170,7 @@ func input_flow() -> void:
 	await click(scene.hud_nodes.speed.get_global_rect().get_center())
 	check(not scene.cleanup_fast and scene.game_speed == 2.0,"Ordinary speed button cancels acceleration and retains 1/2/4 cycle")
 	scene.run.battle_time = 20.0
+	scene.run.spawned -= 1
 	scene._refresh()
 	await press(JOY_BUTTON_Y)
 	check(not scene.cleanup_fast and scene.next_button.disabled,"Early battle Y cannot silently accelerate or advance phase")

@@ -8,6 +8,7 @@ const FAMILY_COLORS: Array[Color] = [Color("6de8ff"), Color("a4c7ff"), Color("c6
 const MODULE_COLORS: Dictionary = {"rapid":Color("6de8ff"), "electric":Color("c6a0ff"), "frost":Color("a4c7ff"), "blast":Color("ffae68"), "venom":Color("9be878"), "range":Color("ffe188"), "power":Color("fb86c3"), "gravity":Color("bb9bff"), "nova":Color("ff7289")}
 const SeedPlanting = preload("res://scripts/seed_planting.gd")
 const BoardTransition = preload("res://scripts/board_transition.gd")
+const BloomArt = preload("res://scripts/bloom_art.gd")
 const CameraOrbit = preload("res://scripts/camera_orbit.gd")
 const EnemyHealth = preload("res://scripts/enemy_health.gd")
 
@@ -43,10 +44,13 @@ var _attachment_targets: bool = false
 var _equip_landings: Dictionary = {}
 var _equip_slots: Dictionary = {}
 var _seed_plantings: Dictionary = {}
+var _bloom = BloomArt.new()
 var _camera_orbit = CameraOrbit.new()
 
 func setup(model: RefCounted) -> void:
 	run = model
+	_bloom = BloomArt.new()
+	_bloom.refresh(run,0.0,reduced_motion)
 	_camera_orbit.clear()
 	_rng.seed = 44219
 	_font = ThemeDB.fallback_font
@@ -66,6 +70,7 @@ func setup(model: RefCounted) -> void:
 func tick(dt: float) -> void:
 	if run == null: return
 	_clock += dt
+	_bloom.refresh(run,dt,reduced_motion)
 	_camera_orbit.advance(dt,reduced_motion)
 	var target: float = 0.0 if str(run.phase) == "solve" else 1.0
 	_morph = BoardTransition.advance(_morph, target, dt, reduced_motion)
@@ -238,13 +243,22 @@ func _draw() -> void:
 	_draw_island()
 	_flush_faces()
 	_draw_tiles()
-	if BoardTransition.route_visible(run.phase): _draw_route()
+	if BoardTransition.route_visible(run.phase):
+		_draw_route()
+		_draw_bloom_lane()
 	_draw_selection()
 	_draw_seed_ground()
 	_draw_digits()
 	_draw_drop_preview()
 	_faces.clear()
-	if BoardTransition.route_visible(run.phase) and _blend > 0.05: _draw_gates()
+	if BoardTransition.route_visible(run.phase) and _blend > 0.05:
+		_draw_gates()
+		for part: Dictionary in _bloom.roots:
+			var amount: float = _bloom.growth(part,run.bloom_remaining,reduced_motion)
+			if amount <= 0.005: continue
+			var base: Vector3 = part.base
+			base.y = 0.06 + (base.y+float(part.size.y)*0.5)*amount
+			_cube(base,Vector3(part.size)*amount,part.color)
 	for key: Variant in run.towers:
 		_draw_tower(int(key),run.towers[key])
 	for enemy: Dictionary in run.enemies: _draw_enemy(enemy)
@@ -278,6 +292,8 @@ func _draw_tiles() -> void:
 		var paper: Color = Color("a8b8a6") if alternate else Color("99aca0")
 		var tactical: Color = Color("142b30") if alternate else Color("193439")
 		if run.givens[cell]: tactical = tactical.lightened(0.025)
+		if _bloom.highlights(cell):
+			tactical = Color("337353") if _bloom.active else BloomArt.SOIL
 		if selected_cell >= 0 and (cell%9 == selected_cell%9 or cell/9 == selected_cell/9):
 			paper = paper.lerp(Color("729e8c"),0.25)
 			tactical = tactical.lightened(0.025)
@@ -455,6 +471,15 @@ func _draw_route() -> void:
 			var pixel: Vector2 = project_point(_world_pos(point,0.035))
 			draw_rect(Rect2(pixel-Vector2.ONE*1.4,Vector2.ONE*2.8),Color("ffedbd"))
 
+func _draw_bloom_lane() -> void:
+	for stroke: Dictionary in _bloom.lines:
+		draw_line(project_point(stroke.a),project_point(stroke.b),stroke.color,maxf(1.5,_scale*float(stroke.width)),true)
+	var size := 0.15
+	for point: Vector3 in _bloom.trace(run):
+		var half := Vector2.ONE*_scale*size*0.5
+		draw_rect(Rect2(project_point(point)-half,half*2.0),Color("fff4b3"))
+		size -= 0.021
+
 func _draw_gates() -> void:
 	if run.route.size() < 2: return
 	var entry: Vector3 = _world_pos(run.route[0])
@@ -514,14 +539,17 @@ func _draw_tower(cell: int, tower: Dictionary) -> void:
 	var aim: Vector2 = Vector2(tower.get("aim",Vector2(cell%9,cell/9))) - Vector2(cell%9,cell/9)
 	var angle: float = atan2(aim.x,aim.y) if aim.length_squared() > 0.00001 else 0.0
 	var head: Vector3 = pos+Vector3(0,height*growth,0)
-	var kick: float = float(_recoil.get(cell,0.0))*0.14
+	var kick: float = 0.0 if reduced_motion else float(_recoil.get(cell,0.0))*0.14
+	var charge := 0.0
+	if not reduced_motion and run.phase == "battle" and not tower.attachments.is_empty() and float(tower.cooldown) > 0:
+		charge = 1.0 - smoothstep(0.0,0.22,float(tower.cooldown))
 	_cube(head,Vector3(0.38,0.20,0.31)*scale3,Color("759795"),angle)
-	_cube(head+Vector3(0,0.12*growth,0),Vector3(0.25,0.06,0.23)*scale3,family,angle)
+	_cube(head+Vector3(0,0.12*growth,0),Vector3(0.25,0.06+charge*0.065,0.23)*scale3,BloomArt.LIGHT if charge > 0.6 else family,angle)
 	var barrel: Vector3 = _rotate(Vector3(0,0.015,(0.25-kick)*width),angle)
 	_cube(head+barrel,Vector3(0.12,0.12,0.39)*scale3,Color("334f5c"),angle)
 	var muzzle: Vector3 = _rotate(Vector3(0,0.015,(0.46-kick)*width),angle)
 	_cube(head+muzzle,Vector3(0.145,0.14,0.055)*scale3,family.lightened(0.15),angle)
-	if _recoil.has(cell):
+	if _recoil.has(cell) and not reduced_motion:
 		_cube(head+_rotate(Vector3(0,0.015,(0.51-kick)*width),angle),Vector3.ONE*0.13*float(_recoil[cell]),Color("fff2ba"),angle)
 
 func _tower_box(origin: Vector3, local: Vector3, size: Vector3, color: Color, scale3: Vector3) -> void:
@@ -552,6 +580,9 @@ func _draw_enemy(enemy: Dictionary) -> void:
 		for x: float in [-0.23,0.23]:
 			_enemy_box(pos,Vector3(x,0.26,0),Vector3(0.12,0.25,0.43),color,size,angle)
 	if kind == "boss":
+		_enemy_box(pos,Vector3(0,0.435,0),Vector3(0.41,0.055,0.09),BloomArt.CROWN,size,angle)
+		_enemy_box(pos,Vector3(0,0.535,0),Vector3(0.093,0.18,0.093),BloomArt.CROWN,size,angle)
+		_enemy_box(pos,Vector3(0,0.31,0.18),Vector3(0.105,0.105,0.105),Color("ffd782"),size,angle)
 		for x: float in [-0.16,0.16]:
 			_enemy_box(pos,Vector3(x,0.52,0),Vector3(0.09,0.25,0.09),Color("f6d5ff"),size,angle)
 	if bool(enemy.get("shield_ready",false)):
@@ -596,10 +627,22 @@ func play_event(event: Dictionary) -> void:
 	var type: String = str(event.get("type",""))
 	var pos: Vector2 = event.get("pos",Vector2(-99,-99))
 	var color: Color = event.get("color",Color("90f2c8"))
-	if type == "shot":
+	if type == "bloom" and not reduced_motion:
+		_add_effect({"kind":"ring","pos":pos,"color":BloomArt.LEAF,"radius":1.58,"life":0.42})
+		_burst(pos,BloomArt.CROWN,15,0.64)
+	elif type == "grid_complete" and not reduced_motion:
+		_add_effect({"kind":"ring","pos":Vector2(4,4),"color":BloomArt.CROWN,"radius":5.72,"life":0.72})
+		for x in [1,7]:
+			for z in [1,7]: _burst(Vector2(x,z),BloomArt.CROWN,7,0.62)
+	elif type == "phase" and event.get("phase") == "prep" and not reduced_motion and not run.recent_moves.is_empty():
+		_add_effect({"kind":"ring","pos":run.cell_position(int(run.recent_moves.back())),"color":BloomArt.CROWN,"radius":0.82,"life":0.51})
+	elif type == "spawn" and event.get("kind") == "boss" and not reduced_motion:
+		_add_effect({"kind":"ring","pos":pos,"color":BloomArt.CROWN,"radius":0.99,"life":0.55})
+		_burst(pos,Color("d06cdd"),10,0.53)
+	elif type == "shot":
 		if event.has("cell"): _recoil[int(event.cell)] = 1.0
 		_add_effect({"kind":"beam","pos":pos,"target":event.get("target",pos),"height":float(event.get("height",0.5)),"color":color,"style":str(event.get("kind","bolt")),"life":0.16})
-		_burst(event.get("target",pos),color,3,0.3)
+		if not reduced_motion: _burst(event.get("target",pos),color,1,0.3)
 	elif type == "equip":
 		var cell: int = int(event.get("cell",-1))
 		if cell >= 0:
@@ -621,23 +664,29 @@ func play_event(event: Dictionary) -> void:
 			for key: Variant in run.towers:
 				if int(run.towers[key].number) == int(event.number):
 					_add_effect({"kind":"ring","pos":Vector2(int(key)%9,int(key)/9),"color":color,"radius":0.62,"life":0.7})
-	elif type == "hit":
-		_burst(pos,color,2,0.28)
-	elif type == "blink":
+	elif type == "hit" and not reduced_motion:
+		_burst(pos,color,1,0.28)
+	elif type == "blink" and not reduced_motion:
+		_add_effect({"kind":"trail","pos":pos,"path":BloomArt.arc(event.origin,pos),"color":BloomArt.BLINK,"life":0.3})
 		_add_effect({"kind":"ring","pos":event.origin,"color":color,"radius":0.56,"life":0.38})
 		_add_effect({"kind":"ring","pos":pos,"color":color,"radius":0.75,"life":0.44})
-	elif type == "shield_break":
-		if not reduced_motion: _burst(pos,color,8,0.55)
+	elif type == "shield_break" and not reduced_motion:
+		_burst(pos,color,8,0.55)
+		for side in [-1,1]:
+			_add_effect({"kind":"particle","pos":pos,"size":0.16,"color":color,"life":0.47,"velocity":Vector3(side*0.91,1.05,-0.3)})
 		_add_effect({"kind":"ring","pos":pos,"color":color,"radius":0.72,"life":0.35})
 	elif type == "kill":
-		_burst(pos,color,10 if str(event.get("kind","")) == "boss" else 6,0.68)
+		if event.get("kind") == "boss" and not reduced_motion:
+			_burst(pos,BloomArt.CROWN,21,0.68)
+			_add_effect({"kind":"ring","pos":pos,"color":Color("dda0f1"),"radius":1.65,"life":0.58})
+		_burst(pos,color,6,0.48)
 	elif type == "explosion":
 		_burst(pos,color,14,0.8)
 		_add_effect({"kind":"ring","pos":pos,"color":color,"radius":float(event.get("radius",1.0)),"life":0.55})
 	elif type == "leak" or type == "invalid":
 		if pos.x < -90 and event.has("cell"): pos = Vector2(int(event.cell)%9,int(event.cell)/9)
 		if pos.x > -90: _add_effect({"kind":"ring","pos":pos,"color":Color("ff7888"),"radius":0.65,"life":0.6})
-	elif type == "fragment" or type == "reward" or type == "loot":
+	elif type == "reward" or type == "loot":
 		if pos.x > -90:
 			_add_effect({"kind":"text","pos":pos,"color":color,"text":str(event.get("text","+")),"life":1.05})
 			if type == "loot": _burst(pos,color,12,0.85)
@@ -672,6 +721,11 @@ func _draw_effects() -> void:
 		var color: Color = Color(effect.color,1.0-t)
 		var pos: Vector2 = effect.pos
 		match str(effect.kind):
+			"trail":
+				for i in range(effect.path.size()):
+					if age > 0.12+0.019*i: continue
+					var half := Vector2.ONE*_scale*(0.036+i*0.004)
+					draw_rect(Rect2(project_point(effect.path[i])-half,half*2.0),color)
 			"beam":
 				var from: Vector2 = project_point(_world_pos(pos,float(effect.height)*_blend))
 				var to: Vector2 = project_point(_world_pos(effect.target,0.28*_blend))

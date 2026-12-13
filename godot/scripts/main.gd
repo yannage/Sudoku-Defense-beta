@@ -1,5 +1,6 @@
 extends Node3D
 
+const BloomControl = preload("res://scripts/bloom_control.gd")
 const RunScript = preload("res://scripts/run.gd")
 const BoardScript = preload("res://scripts/board.gd")
 const CanvasBoardScript = preload("res://scripts/board_canvas.gd")
@@ -73,6 +74,9 @@ var save_failed := false
 var save_recovered := false
 var game_speed := 1.0
 var cleanup_fast := false
+var _wave_cue_key := ""
+var _wave_cue := ""
+var _bloom_control: BloomControl
 var last_phase := ""
 var ui_elapsed := 0.0
 var controller_used := false
@@ -97,7 +101,8 @@ var wrong_guess_feedback
 var penalty_notice_remaining := 0.0
 var _seed_text := ""
 var _seed_editing := false
-var _seed_return_initial := true
+var _coaching := false
+var _extra_focus := ""
 var save_elapsed := 0.0
 var header: Label
 var resources: Label
@@ -390,6 +395,11 @@ func _build_ui() -> void:
 		b.tooltip_text = "Seed %d · select a square then plant" % n
 		positioned(b,Rect2(215+(n-1)*61,709,54,53))
 		number_buttons.append(b)
+	_bloom_control = BloomControl.new()
+	_bloom_control.name = "BloomControl"
+	_bloom_control.pressed.connect(_move_bloom)
+	positioned(_bloom_control,Rect2(215,709,540,53))
+	_bloom_control.hide()
 	controls_label = label("",11,MUTED)
 	positioned(controls_label,Rect2(215,772,635,19))
 	next_button = button("Prepare defense",_advance,true)
@@ -731,6 +741,11 @@ func _process(dt: float) -> void:
 	if dock.is_open() != _dock_was_open:
 		_dock_was_open = dock.is_open()
 		_layout_ui()
+	# A completed puzzle has no remaining placements. Do not consume the
+	# initiating button as Launch, or change phase underneath a live gesture.
+	if run.modern and run.phase == "solve" and has_active_run and not menu_open and not tutorial.active and not manual_pause and not dock.is_open() and not _background_active() and not run.board.has(0) and armed_item.is_empty() and not camera_mode and not seed_pointer.is_active() and not get_viewport().gui_is_dragging():
+		_advance()
+		_toast("Grid complete! Choose a Bloom box, then launch.")
 	var blocked: bool = _background_active() or menu_open or manual_pause or dock.is_open() or not armed_item.is_empty()
 	if cleanup_fast and not _cleanup_controls_available(): cleanup_fast = false
 	if not blocked and not (tutorial.active and run.phase == "solve"):
@@ -746,6 +761,11 @@ func _process(dt: float) -> void:
 		if event.get("solve_time_expired",false) and not save_failed and not achievement_save_failed:
 			_toast("Time's up. Equip your towers, then launch the wave." if not run.towers.is_empty() else "Time's up. Launch the wave and use Reserve seeds to plant.")
 		if str(event.get("type", "")) == "loot": gear_feedback.chest_recovered(event)
+		if _coaching and not tutorial.active and event.type == "plant" and run.phase == "solve":
+			if run.towers.size() == 1: _toast("Each answer grows a tower. Try another empty square.")
+			elif run.towers.size() >= 2:
+				_toast(_controller_hint("Keep solving, or press Y to see the path.") if controller_used else "Keep solving, or choose Prepare defense to see the path.")
+				_coaching = false
 	tutorial.observe()
 	if notice_time > 0:
 		notice_time -= dt
@@ -765,8 +785,7 @@ func _process(dt: float) -> void:
 		_refresh()
 		_save()
 		if run.phase == "loot" and not menu_open and not tutorial.active:
-			_toast("WAVE CLEAR  ·  Open your chests and prepare for the next round.")
-			dock.open_panel("loot",selected_cell)
+			_show_next_round(_maybe_auto_open_chests(true))
 		elif run.phase in ["won","lost"] and not menu_open and not tutorial.active:
 			_show_result()
 	_maybe_auto_open_chests()
@@ -776,9 +795,9 @@ func _process(dt: float) -> void:
 		_save()
 
 func _cleanup_available() -> bool:
-	# A long wave with no reinforcements left. This is not a promise of safety:
+	# The final spawn unlocks cleanup for new campaigns. This is not a promise of safety:
 	# control builds can still hold a large, dangerous group on the route.
-	return not tutorial.active and run.phase == "battle" and run.spawn_total > 0 and run.spawned >= run.spawn_total and not run.enemies.is_empty() and run.battle_time >= 45.0
+	return not tutorial.active and run.phase == "battle" and run.spawn_total > 0 and run.spawned >= run.spawn_total and not run.enemies.is_empty() and (run.modern or run.battle_time >= 45.0)
 
 func _cleanup_controls_available() -> bool:
 	return _cleanup_available() and not menu_open and not manual_pause and not dock.is_open() and armed_item.is_empty() and not camera_mode and not reserve_mode and _controller_number_cell < 0
@@ -852,14 +871,14 @@ func _refresh() -> void:
 			progress.value = 100.0*(run.spawn_total-_wave_enemies_remaining())/maxi(1,run.spawn_total)
 			next_button.text = ("Stop fast-forward" if cleanup_fast else "Fast-forward 8x") if _cleanup_available() else "Wave in progress"
 		"loot":
-			phase_detail.text = "WAVE CLEAR\n\nOpen your chests.\nVisit Camp for upgrades.\nStart the next round."
+			phase_detail.text = "WAVE CLEAR\n\nChests carry over.\nVisit Camp or play on."
 			progress.value = 100
 			next_button.text = "Next round"
 		_:
 			phase_detail.text = "RUN COMPLETE"
 			next_button.text = "Run results"
 	next_button.disabled = run.phase == "battle" and not _cleanup_controls_available()
-	next_button.tooltip_text = "Optional 8x after 45 battle seconds and the final spawn. All enemies also speed up. Y / Enter toggles; B stops. Menus, tower inspection and core hits return to your normal speed." if _cleanup_available() else ""
+	next_button.tooltip_text = "Fast-forward after the last spawn. All enemies also speed up. Y / Enter toggles; B stops. Menus, tower inspection and core hits return to your normal speed." if _cleanup_available() else ""
 	hud_nodes.intel.visible = run.phase == "prep"
 	phase_detail.visible = not (portrait_layout and run.phase == "prep")
 	phase_detail.size.y = 50 if portrait_layout else 64 if run.phase == "prep" else 105 if layout_size.y < 700 else 115
@@ -965,7 +984,66 @@ Done to return to planting"
 		for quick: Button in [bag_button,loot_button,hud_nodes.camp,hud_nodes.tools,hud_nodes.camera,hud_nodes.camera_reset]:
 			_fit_quick_label(quick)
 	_update_family_focus()
+	_refresh_bloom()
 	tutorial.apply_hud()
+
+func _can_move_bloom() -> bool:
+	return run.modern and run.phase in ["prep","battle"] and not run.bloom_used and run.bloom_box >= 0 and not cleanup_fast and not tutorial.active and _tower_aim_available() and armed_item.is_empty()
+
+func _move_bloom() -> void:
+	if not _can_move_bloom(): return
+	var choices: Array[int] = run.bloom_boxes()
+	if choices.size() < 2: return
+	var index: int = (choices.find(run.bloom_box) + 1) % choices.size()
+	var result: Dictionary = run.set_bloom(choices[index])
+	if result.ok:
+		sound.click()
+		_save()
+	else: _toast(result.get("message","Choose a planted box."),false)
+	_refresh()
+
+func _wave_warning() -> String:
+	var key := "%d/%s/%d" % [run.round_no,run.combat_difficulty,int(run.modern)]
+	if _wave_cue_key != key:
+		_wave_cue_key = key
+		var preview: Dictionary = run.wave_forecast()
+		var jumps := 0
+		var shields := 0
+		for group in preview.groups:
+			if group.kind == "blink_runner": jumps += int(group.count)
+			if group.kind == "shield_escort": shields += int(group.count)
+		if jumps > 0: _wave_cue = ("Boss + " if preview.boss else "") + ("%d jumpers" % jumps if jumps > 1 else "1 jumper")
+		elif shields > 0: _wave_cue = "Boss + shields" if preview.boss else "Shield escorts"
+		elif preview.boss: _wave_cue = "Boss incoming"
+		else: _wave_cue = "Fast runners"
+	return _wave_cue
+
+func _refresh_bloom() -> void:
+	var simple := not portrait_layout and layout_size.y >= 700
+	if simple and not tutorial.active:
+		hud_nodes.notes.visible = run.phase == "solve" or reserve_mode
+		hud_nodes.hint.visible = run.phase == "solve"
+	if run.phase == "solve" and simple and not tutorial.active and run.modern:
+		phase_detail.text += "\nNext  ·  " + _wave_warning()
+	var active: bool = run.modern and not tutorial.active and run.phase in ["prep","battle"] and not reserve_mode and _controller_number_cell < 0 and not camera_mode and not dock.is_open() and armed_item.is_empty()
+	_bloom_control.visible = active
+	if not active: return
+	if run.phase == "prep" and not portrait_layout:
+		phase_detail.text = "%d INCOMING\n%s" % [int(run.wave_stats().count),_wave_warning().to_upper()]
+		if simple: phase_detail.text += "\nRoots fire automatically" if run.bloom_box >= 0 else "\nNo Bloom in range"
+		if controller_used and not _controller_pointer_active(): controls_label.text = _controller_hint("B move Bloom   A gear   LB/RB tower   Y launch")
+	var rect := number_buttons[0].get_rect()
+	var right: float = hud_nodes.speed.position.x - 14.0
+	if portrait_layout: right = layout_size.x - 20.0
+	elif simple: rect.position.x = 26
+	if run.phase == "battle":
+		# Keep reserve planting in reach, even on a narrow display.
+		if portrait_layout:
+			hud_nodes.reserve_mode.size.x = 202
+		rect.position.x = hud_nodes.reserve_mode.get_rect().end.x + 10
+	rect.size.x = right-rect.position.x
+	_place(_bloom_control,rect)
+	_bloom_control.present(run,_can_move_bloom(),_controller_hint("B") if controller_used else "B")
 
 func _refresh_strategy_preview() -> void:
 	candidate_label.tooltip_text = ""
@@ -1396,24 +1474,26 @@ func _toggle_auto_open_chests() -> void:
 	auto_open_chests = not auto_open_chests
 	_save_preferences()
 
-func _maybe_auto_open_chests() -> void:
+func _maybe_auto_open_chests(summary: bool = false) -> String:
 	# Wait for a safe management moment; never interrupt combat, a dialog,
 	# gear selection, an existing reward reveal, or a held pointer gesture.
-	if _background_active() or not auto_open_chests or not has_active_run or menu_open or manual_pause or tutorial.active: return
-	if run.phase not in ["solve","prep","loot","won"] or not armed_item.is_empty(): return
-	if camera_mode or _controller_number_cell >= 0 or get_viewport().gui_is_dragging(): return
-	if controller_cursor != null and controller_cursor.button_down: return
-	if seed_pointer != null and seed_pointer.is_active(): return
-	if board_input != null and (board_input.mouse_down or board_input.active_touch >= 0 or board_input.camera_pointer_active()): return
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT): return
-	if dock.is_open() and dock.current_panel != "loot": return
-	if is_instance_valid(dock._loot_table) and (dock._loot_table.opening or not dock._loot_table.reward.is_empty()): return
-	if int(run.chest_open_plan().count) == 0: return
+	if _background_active() or not auto_open_chests or not has_active_run or menu_open or manual_pause or tutorial.active: return ""
+	if run.phase not in ["solve","prep","loot","won"] or not armed_item.is_empty(): return ""
+	if camera_mode or _controller_number_cell >= 0 or get_viewport().gui_is_dragging(): return ""
+	if controller_cursor != null and controller_cursor.button_down: return ""
+	if seed_pointer != null and seed_pointer.is_active(): return ""
+	if board_input != null and (board_input.mouse_down or board_input.active_touch >= 0 or board_input.camera_pointer_active()): return ""
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT): return ""
+	if dock.is_open() and dock.current_panel != "loot": return ""
+	if is_instance_valid(dock._loot_table) and (dock._loot_table.opening or not dock._loot_table.reward.is_empty()): return ""
+	if int(run.chest_open_plan().count) == 0: return ""
 	var result: Dictionary = run.open_all_chests()
-	if not bool(result.get("ok",false)): return
+	if not bool(result.get("ok",false)): return ""
 	_action(result)
+	if summary: return str(result.message)
 	dock.open_panel("loot",selected_cell)
 	dock._loot_table.present_rewards(result)
+	return ""
 
 func _save_preferences() -> void:
 	if not preferences.write_settings(_current_preferences(controller.bindings)):
@@ -1843,12 +1923,41 @@ func _retry_save_from_menu() -> void:
 	_save()
 	_show_pause_menu()
 
-func _start_run() -> void:
+func _play_campaign() -> void:
+	mode_choice = "campaign"
+	puzzle_choice = "easy"
+	combat_choice = "easy"
+	pace_choice = "timed"
+	_seed_text = ""
+	seed_input.clear()
+	_request_run(true)
+
+func _request_run(coach: bool = false) -> void:
+	# The confirm action rechecks the journal so a sync conflict cannot be
+	# silently adopted while the player is deciding.
+	if not _can_replace_saved_run(): return
+	if not has_active_run and not run_save.has_save():
+		_start_run(coach)
+		return
+	_seed_text = seed_input.text.strip_edges()
+	run_save.recovery_snapshot()
+	var box := _modal(548,330)
+	overlay.set_meta("replace_run",true)
+	box.add_child(label("START OVER",13,AMBER))
+	box.add_child(label("Replace your saved run?",27,WHITE))
+	box.add_child(label("Starting a new run replaces the current board, gear and campaign progress. Achievements are kept.",17,MUTED))
+	var cancel := button("Keep my run",_close_overlay,true)
+	box.add_child(cancel)
+	box.add_child(button("Replace and start",_start_run.bind(coach)))
+	cancel.grab_focus()
+
+func _start_run(coach: bool = false) -> void:
 	if not _can_replace_saved_run(): return
 	cleanup_fast = false
 	if tutorial.active: tutorial.restore()
 	_cancel_camera_controls()
-	var input_seed: String = seed_input.text.strip_edges() if seed_input else ""
+	var input_seed: String = seed_input.text.strip_edges() if is_instance_valid(seed_input) else _seed_text
+	_coaching = coach
 	var chosen_seed: int = input_seed.to_int() if input_seed.is_valid_int() else randi_range(1,2147483646)
 	has_active_run = true
 	run.new_run(chosen_seed,{"mode":mode_choice,"puzzle_difficulty":puzzle_choice,"combat_difficulty":combat_choice,"solve_pace":pace_choice,"achievement_run_id":_new_achievement_run_id()})
@@ -1861,20 +1970,50 @@ func _start_run() -> void:
 	dock.reset_for_run()
 	world.setup(run)
 	world.set_selected(-1,0)
-	_close_overlay()
+	_dismiss_menu()
 	last_phase = run.phase
-	if _save(): _toast("Each correct answer grows a tower. Choose Prepare defense when you're ready.")
+	if not _save(): return
+	if not _coaching:
+		_toast("Each correct answer grows a tower. Choose Prepare defense when you're ready.")
+		return
+	# Real campaign, real rewards. Nothing blocks a different first move.
+	var first: int = run.board.find(0)
+	for cell in range(81):
+		if run.board[cell] == 0 and run.candidates(cell).size() == 1:
+			first = cell
+			break
+	_select(first,false,false)
+	_toast(_controller_hint("Press A to choose a number for the selected square.") if controller_used else "Pick a number for the selected square to grow a tower.")
 
 func _close_overlay() -> void:
 	if controller != null and controller.settings_mode:
 		_binding_target = ""
 		controller.set_settings_mode(false)
-	if is_instance_valid(overlay) and overlay.has_meta("settings_root"):
-		_show_menu(overlay.get_meta("settings_root") == "setup")
-		return
+	if is_instance_valid(overlay):
+		if _seed_editing:
+			_show_title("Keypad",true)
+			return
+		if overlay.has_meta("replace_run"):
+			_show_title("Start run",true)
+			return
+		if overlay.has_meta("customize"):
+			_show_title("Customize")
+			return
+		if overlay.has_meta("extras"):
+			_show_title("Extras")
+			return
+		if overlay.has_meta("adjust_round"):
+			_show_next_round("",true)
+			return
+		if overlay.has_meta("settings_root"):
+			_show_menu(overlay.get_meta("settings_root") == "setup")
+			_focus_menu_button("Settings")
+			return
 	if is_instance_valid(overlay) and overlay.get_meta("audio_settings",false): _save_preferences()
 	if is_instance_valid(overlay) and not str(overlay.get_meta("settings_return","")).is_empty():
+		var audio: bool = overlay.get_meta("audio_settings",false)
 		_show_settings(overlay.get_meta("settings_return") == "setup")
+		_focus_menu_button("Audio settings" if audio else "Controller mapping")
 		return
 	if is_instance_valid(overlay) and overlay.get_meta("feedback_panel",false):
 		feedback_ui.back()
@@ -1882,9 +2021,16 @@ func _close_overlay() -> void:
 	if is_instance_valid(overlay) and overlay.get_meta("platform_panel",false):
 		_platform_back()
 		return
+	if not _extra_focus.is_empty():
+		_show_extras()
+		return
 	if not has_active_run:
 		_show_menu(true)
 		return
+	_dismiss_menu()
+
+func _dismiss_menu() -> void:
+	_extra_focus = ""
 	if is_instance_valid(overlay): overlay.queue_free()
 	overlay = null
 	menu_open = false
@@ -1993,40 +2139,108 @@ Protect the core.",21,WHITE)
 	hero.add_child(steps)
 
 func _show_menu(initial: bool = false) -> void:
-	_seed_editing = false
-	_seed_return_initial = initial
+	if not _extra_focus.is_empty():
+		_show_extras()
+		return
 	if not initial and has_active_run:
 		_show_pause_menu()
-		return
-	var box := _modal(1000,674)
+	else:
+		_show_title()
+
+func _focus_menu_button(prefix: String) -> void:
+	if not is_instance_valid(overlay): return
+	for control in _controller_buttons(overlay):
+		if control is Button and control.text.begins_with(prefix):
+			control.grab_focus()
+			return
+
+func _continue_run() -> void:
+	if not has_active_run:
+		if not run_save.check_current() or not _load():
+			platform_ui.show_saves()
+			return
+		world.setup(run)
+		last_phase = run.phase
+	_dismiss_menu()
+	if run.phase == "loot": _show_next_round()
+	elif run.phase in ["won","lost"]: _show_result()
+	elif save_recovered: _toast("Backup loaded. You may need to replay recent moves.")
+
+func _continue_text() -> String:
+	var round_number: int = run.round_no
+	var phase: String = run.phase
+	if not has_active_run:
+		# A preview never commits or loads a save into the live model.
+		if not run_save.check_current(): return "Review saved games"
+		var saved: Dictionary = run_save._read_best()
+		if saved.is_empty(): return "Review saved games"
+		round_number = int(saved.data.state.round_no)
+		phase = str(saved.data.state.phase)
+	var action := "Resume" if has_active_run else "Continue"
+	var step: String = {"solve":"Solve","prep":"Prepare","battle":"Defend","loot":"Rewards","won":"Victory","lost":"Results"}.get(phase,"")
+	return "%s   ·   Round %d   ·   %s" % [action,round_number,step]
+
+func _open_extra(title: String, handler: Callable) -> void:
+	_extra_focus = title
+	handler.call()
+
+func _show_extras() -> void:
+	var box := _modal(520,470)
+	overlay.set_meta("extras",true)
+	box.add_child(label("Extras",28,WHITE))
+	var help_button := button("How to play",_open_extra.bind("How to play",_help))
+	box.add_child(help_button)
+	var guide := button("Guided first round",func(): tutorial.start(self))
+	guide.set_meta("focus_id","guide:start")
+	box.add_child(guide)
+	box.add_child(button("Achievements",_open_extra.bind("Achievements",platform_ui.show_achievements)))
+	box.add_child(button("Saves & Steam",_open_extra.bind("Saves & Steam",platform_ui.show_saves)))
+	box.add_child(button("Feedback / report a bug",_open_extra.bind("Feedback",feedback_ui.show_panel)))
+	box.add_child(button("Back",_close_overlay))
+	help_button.grab_focus()
+	if not _extra_focus.is_empty(): _focus_menu_button(_extra_focus)
+	_extra_focus = ""
+
+func _show_title(focus: String = "", customize: bool = false) -> void:
+	_seed_editing = false
+	var box := _modal(1000 if customize else 900,704 if customize else 512)
 	var columns := HBoxContainer.new()
-	columns.add_theme_constant_override("separation",28)
+	columns.add_theme_constant_override("separation",34)
 	box.add_child(columns)
 	_menu_art(columns)
+	var home := VBoxContainer.new()
+	home.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	home.add_theme_constant_override("separation",12)
+	home.alignment = BoxContainer.ALIGNMENT_CENTER
+	columns.add_child(home)
+	var has_run: bool = has_active_run or run_save.has_save()
+	home.add_child(label("SUDOKU DEFENSE",38,WHITE))
+	home.add_child(label("Pick up where you left off." if has_run else "Start with an easy puzzle and two quick tips.",17,MUTED))
+	var play := button(_continue_text() if has_run else "Play campaign",_continue_run if has_run else _play_campaign,true)
+	play.set_meta("menu_height",62)
+	home.add_child(play)
+	home.add_child(button("Customize a new run",_show_title.bind("",true)))
+	home.add_child(button("Settings",_show_settings.bind(true)))
+	home.add_child(button("Extras   ·   Practice & more",_show_extras))
+	if not OS.has_feature("web"): home.add_child(button("Quit game",_request_quit))
 	var setup := VBoxContainer.new()
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	setup.add_theme_constant_override("separation",10)
+	setup.add_theme_constant_override("separation",9)
 	columns.add_child(setup)
-	setup.add_child(label("NEW RUN",11,MINT))
-	var title_row := HBoxContainer.new()
-	setup.add_child(title_row)
-	var title := label("SUDOKU DEFENSE",34,WHITE)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_row.add_child(title)
-	title_row.add_child(button("Settings",_show_settings.bind(true)))
-	setup.add_child(label("Plant answers. Grow firepower.",17,AMBER))
-	var first_visit: bool = not has_active_run and not run_save.has_save() and not tutorial.played_this_session
-	var guide := button("Guided first round",func(): tutorial.start(self),first_visit)
-	guide.set_meta("focus_id","guide:start")
-	guide.tooltip_text = "Learn on a practice board at your own pace."
-	var start := button("Start run",_start_run,not first_visit)
-	var play := HBoxContainer.new()
-	play.add_theme_constant_override("separation",8)
-	setup.add_child(play)
-	for action: Button in ([guide,start] if first_visit else [start,guide]):
-		action.set_meta("menu_height",52)
-		action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		play.add_child(action)
+	home.visible = not customize
+	setup.visible = customize
+	if customize: overlay.set_meta("customize",true)
+	setup.add_child(label("Customize run",29,WHITE))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation",8)
+	setup.add_child(actions)
+	var start := button("Start run",_request_run,true)
+	start.set_meta("menu_height",52)
+	start.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions.add_child(start)
+	var back := button("Back",_close_overlay)
+	back.custom_minimum_size.x = 118
+	actions.add_child(back)
 	_choice_row(setup,"01  GAME MODE",[["campaign","Campaign / 50"],["freeplay","Free play / 1"],["locked","Locked in / 50"]],mode_choice,func(v): mode_choice=v)
 	_choice_row(setup,"02  SUDOKU DIFFICULTY",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],puzzle_choice,func(v): puzzle_choice=v)
 	_choice_row(setup,"03  SIEGE DIFFICULTY",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],combat_choice,func(v): combat_choice=v)
@@ -2054,37 +2268,8 @@ func _show_menu(initial: bool = false) -> void:
 	keypad.set_meta("menu_keypad",true)
 	keypad.custom_minimum_size.x = 88
 	seed_row.add_child(keypad)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation",8)
-	setup.add_child(row)
-	if has_active_run:
-		var resume := button("Resume run",_close_overlay)
-		resume.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(resume)
-	elif run_save.has_save():
-		var resume := button("Continue saved run",func():
-			if _load():
-				world.setup(run)
-				_close_overlay()
-				last_phase = run.phase
-				_toast("Save recovered. Some recent actions may need replaying." if save_recovered else "Saved run loaded.")
-			else: _toast("Could not read the saved run or its backup. The files have been kept.",false)
-		)
-		resume.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(resume)
-	var how := button("How to play",_help)
-	how.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(how)
-	var platform_row := HBoxContainer.new()
-	platform_row.add_theme_constant_override("separation",8)
-	setup.add_child(platform_row)
-	for action in [["Achievements",platform_ui.show_achievements],["Saves & Steam",platform_ui.show_saves]]:
-		var item := button(str(action[0]),action[1])
-		item.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		platform_row.add_child(item)
-	setup.add_child(button("Feedback / report a bug",feedback_ui.show_panel))
-	if not OS.has_feature("web"): setup.add_child(button("Quit game",_request_quit))
-	(guide if first_visit else start).grab_focus()
+	(start if customize else play).grab_focus()
+	if not focus.is_empty(): _focus_menu_button(focus)
 
 func _show_pause_menu() -> void:
 	var box := _modal(780,620)
@@ -2141,6 +2326,8 @@ func _show_wave_intel() -> void:
 		box.add_child(warning)
 	var encounter_note: String = str(forecast.get("encounter_note",""))
 	var timing_note: String = "One enemy arrives every %.2f seconds." % float(forecast.spawn_interval) if encounter_note.is_empty() else "Enemies arrive in groups."
+	if int(forecast.get("pack_count",0)) > 0:
+		timing_note = "%d packs · Clear the route to bring in the next pack." % forecast.pack_count
 	box.add_child(label("Current corruption: %d  ·  Enemy health ×%.2f\n%s" % [int(run.corruption),float(forecast.corruption_multiplier),timing_note],16,MUTED))
 	if not encounter_note.is_empty():
 		var encounter_label := label(encounter_note,16,MINT)
@@ -2202,6 +2389,10 @@ func _help() -> void:
 		var l := label(text,17,WHITE)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(l)
+	if run.modern:
+		var bloom_help := label(_controller_hint("BLOOM  ·  Each wave, one planted 3×3 box can slow and strike a group once. Tap the green control or press B on the board to move it. Cover the gate to catch runners or the violet diamond to catch their landing."),17,Color("bbef71"))
+		bloom_help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(bloom_help)
 	box.add_child(label("CAMERA",12,MINT))
 	var camera_help := label(_controller_hint("Right-drag the board or hold Q / E to rotate. Home resets the view.
 Touch: tap Camera, drag left / right, then Done.
@@ -2216,7 +2407,7 @@ Controller: press L3, use the right stick, R3 to reset, B to finish."),15,MUTED)
 	var speed := button("Battle speed: %dx" % int(game_speed),_cycle_speed)
 	speed.pressed.connect(func(): speed.text = "Battle speed: %dx" % int(game_speed))
 	box.add_child(speed)
-	box.add_child(label(_controller_hint("Long waves: after 45 battle seconds and the final spawn, Fast-forward 8x becomes available. Tap it or press Y / Enter. It speeds up enemies too. Press again or B to stop. Core hits, menus and tower inspection return to your normal speed; it never carries into the next wave."),15,MUTED))
+	box.add_child(label(_controller_hint("New runs offer Fast-forward 8x after the last enemy spawns. Classic runs also require 45 battle seconds. Tap it or press Y / Enter. It speeds up enemies too. Press again or B to stop. Core hits, menus and tower inspection return to your normal speed; it never carries into the next wave."),15,MUTED))
 	if has_active_run and run.phase == "solve" and run.credits >= 6 and selected_cell >= 0 and run.board[selected_cell] == 0:
 		box.add_child(button("Reveal selected square · 6 credits",func(): _action(run.hint(selected_cell)); _close_overlay()))
 	box.add_child(label("Version " + str(ProjectSettings.get_setting("application/config/version")),11,MUTED))
@@ -2240,37 +2431,71 @@ func _add_preference_buttons(box: VBoxContainer) -> void:
 	auto_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(auto_note)
 
-func _show_next_round() -> void:
+func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> void:
 	puzzle_choice = run.puzzle_difficulty
 	combat_choice = run.combat_difficulty
-	var box := _modal(610,450)
-	box.add_child(label("NEXT ROUND",31,MINT))
-	box.add_child(label("Next up: round %02d / %02d" % [run.round_no+1,run.max_rounds],22))
-	if run.mode == "campaign":
-		_choice_row(box,"SUDOKU DIFFICULTY",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],run.puzzle_difficulty,func(v): puzzle_choice=v)
-		_choice_row(box,"SIEGE DIFFICULTY",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],run.combat_difficulty,func(v): combat_choice=v)
-	else: box.add_child(label("Locked in keeps your starting difficulties for all 50 rounds.",17,MUTED))
-	var note := label("Your credits, gear and number upgrades carry over. Towers reset; modules return to Gear. Fit modules to your new towers before launching.",16,MUTED)
-	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(note)
-	var go := button("Start next round",func():
-		var next_result: Dictionary = run.next_round({"puzzle_difficulty":puzzle_choice,"combat_difficulty":combat_choice})
-		if not next_result.ok:
-			_toast(next_result.message,false)
-			return
-		selected_cell = -1
-		selected_number = 0
-		reserve_mode = false
-		armed_item = ""
-		dock.set_selected(-1)
-		_clear_wrong_guess_feedback()
-		world.setup(run)
-		_close_overlay()
-		_save()
-	,true)
+	var box := _modal(620,510)
+	overlay.set_meta("round_summary",true)
+	box.add_child(label("ROUND %02d   /   %02d" % [run.round_no,run.max_rounds],14,MINT))
+	var title := "Wave clear"
+	if run.modern:
+		title = "Perfect defense" if run.wave_damage == 0 else "Wave clear   ·   %d damage taken" % run.wave_damage
+	box.add_child(label(title,28,WHITE))
+	var stat := "+%d credits     ·     Core %d / %d" % [run.last_wave_bonus,run.health,run.max_health]
+	if run.modern and run.bloom_hits > 0: stat += "     ·     Bloom hit %d" % run.bloom_hits
+	box.add_child(label(stat,18,AMBER))
+	var insight := "Towers reset. Your gear and upgrades carry over."
+	if run.modern:
+		if run.wave_leaks.get("boss",0) > 0: insight = "The boss broke through. Try Strongest targeting on a tower by the entrance."
+		elif run.wave_leaks.get("runner",0) > 0: insight = "A runner got through. Try Frost near the last bend."
+		elif run.wave_damage > 0: insight = "Try spreading your modules across the route."
+		elif run.round_no == 1: insight = "Your first wave is secure. Your gear and upgrades carry over."
+	box.add_child(label(insight,17,MUTED))
+	var go := button("Play round %d" % (run.round_no+1),_play_next_round,true)
+	go.set_meta("menu_height",56)
 	box.add_child(go)
-	box.add_child(button("Back to loot",_close_overlay))
+	var options := HBoxContainer.new()
+	options.add_theme_constant_override("separation",8)
+	box.add_child(options)
+	for entry in [["Chests (%d)" % run.chests.size(), "loot"],["Camp","camp"]]:
+		var action := button(entry[0],_open_management.bind(entry[1]))
+		action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		options.add_child(action)
+	if run.mode == "campaign":
+		box.add_child(button("Adjust difficulty   ·   %s / %s" % [puzzle_choice.capitalize(),combat_choice.capitalize()],_adjust_round))
+	box.add_child(label(reward if not reward.is_empty() else "Unopened chests stay with you.",15,MUTED))
+	box.add_child(button("Inspect board",_close_overlay))
 	go.grab_focus()
+	if return_to_adjust: _focus_menu_button("Adjust difficulty")
+
+func _adjust_round() -> void:
+	var box := _modal(610,406)
+	overlay.set_meta("adjust_round",true)
+	box.add_child(label("Round %d difficulty" % (run.round_no+1),26,WHITE))
+	_choice_row(box,"SUDOKU",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],run.puzzle_difficulty,func(v): puzzle_choice=v)
+	_choice_row(box,"SIEGE",[["easy","Easy"],["medium","Medium"],["hard","Hard"]],run.combat_difficulty,func(v): combat_choice=v)
+	var go := button("Start next round",_play_next_round,true)
+	box.add_child(go)
+	box.add_child(button("Back",_close_overlay))
+	go.grab_focus()
+
+func _play_next_round() -> void:
+	if run.phase != "loot": return
+	dock.remember_loadout()
+	var next_result: Dictionary = run.next_round({"puzzle_difficulty":puzzle_choice,"combat_difficulty":combat_choice})
+	if not next_result.ok:
+		_toast(next_result.message,false)
+		return
+	_coaching = false
+	selected_cell = -1
+	selected_number = 0
+	reserve_mode = false
+	armed_item = ""
+	dock.set_selected(-1)
+	_clear_wrong_guess_feedback()
+	world.setup(run)
+	_dismiss_menu()
+	_save()
 
 func _show_result() -> void:
 	if tutorial.active:
@@ -2361,6 +2586,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		controller_used = false
 		if event.keycode >= KEY_1 and event.keycode <= KEY_9: _choose_number(event.keycode-KEY_0)
 		elif event.keycode >= KEY_KP_1 and event.keycode <= KEY_KP_9: _choose_number(event.keycode-KEY_KP_0)
+		elif event.keycode == KEY_B and _can_move_bloom():
+			_move_bloom()
+			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_ENTER: _advance()
 		elif event.keycode == KEY_H and not hud_nodes.hint.disabled: _action(run.hint(selected_cell))
 		elif event.keycode == KEY_LEFT: _move_selection(Vector2i.LEFT)
@@ -2525,12 +2753,16 @@ func _controller_navigate(direction: Vector2i) -> void:
 		buttons[0].grab_focus()
 		return
 	var side: int = SIDE_LEFT if direction.x < 0 else (SIDE_RIGHT if direction.x > 0 else (SIDE_TOP if direction.y < 0 else SIDE_BOTTOM))
-	# Audio has paired -/+ controls: vertical navigation must retain its column.
-	var spatial_navigation: bool = direction.x != 0 or _seed_editing or bool(scope.get_meta("audio_settings",false))
-	var neighbor: Control = focused.find_valid_focus_neighbor(side) if spatial_navigation else null
+	# Keep a column when moving vertically through choices. Spatial movement
+	# can skip clipped controls, so retain ordered traversal as a fallback.
+	var neighbor: Control = focused.find_valid_focus_neighbor(side)
 	if not buttons.has(neighbor) or neighbor == focused:
-		var increment: int = 1 if direction.x > 0 or direction.y > 0 else -1
-		neighbor = buttons[clampi(buttons.find(focused)+increment,0,buttons.size()-1)]
+		if direction.x != 0: return
+		var index: int = buttons.find(focused) + direction.y
+		while index >= 0 and index < buttons.size() and buttons[index].get_parent() is HBoxContainer and buttons[index].get_parent() == focused.get_parent():
+			index += direction.y
+		if index < 0 or index >= buttons.size(): return
+		neighbor = buttons[index]
 	neighbor.grab_focus()
 	for scroll in scope.find_children("*","ScrollContainer",true,false):
 		if scroll.is_ancestor_of(neighbor): scroll.ensure_control_visible.call_deferred(neighbor)
@@ -2593,17 +2825,18 @@ func _controller_action(action: String) -> void:
 		return
 	if action == "pause":
 		controller.reset_navigation()
-		if _seed_editing: _show_menu(_seed_return_initial)
+		if _seed_editing: _show_title("Keypad",true)
 		elif menu_open:
 			if has_active_run: manual_pause = false; _close_overlay()
 		else: _show_menu(false)
 		return
 	if action == "cancel":
-		if _seed_editing: _show_menu(_seed_return_initial)
+		if _seed_editing: _show_title("Keypad",true)
 		elif menu_open: _close_overlay()
 		elif dock.controller_back(): pass
 		elif dock.is_open(): dock.close_panel()
 		elif cleanup_fast: _toggle_cleanup()
+		elif _can_move_bloom(): _move_bloom()
 		else:
 			reserve_mode = false
 			armed_item = ""
@@ -2683,5 +2916,5 @@ func _show_seed_pad() -> void:
 		key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		key.set_meta("seed_key",value)
 		grid.add_child(key)
-	box.add_child(button("Use seed",func(): _show_menu(_seed_return_initial),true))
+	box.add_child(button("Use seed",_show_title.bind("Keypad",true),true))
 	grid.get_child(0).grab_focus()

@@ -113,6 +113,7 @@ func arm_first_module() -> String:
 func exercise() -> void:
 	root.size = Vector2i(1280, 800)
 	scene = load("res://scenes/main.tscn").instantiate()
+	scene.run_save.file_path = "user://flow-%d.json" % Time.get_ticks_usec()
 	root.add_child(scene)
 	await frames(5)
 	scene.muted = true
@@ -120,6 +121,7 @@ func exercise() -> void:
 	check(scene.menu_open and not scene.has_active_run, "Launch starts in the controller-accessible menu")
 	if "--canvas-graphics" in OS.get_cmdline_user_args():
 		check(root.disable_3d and scene.world is Node2D, "Controller test covers compatible browser board")
+	await activate_text(scene.overlay,"Customize")
 	# Navigate a real row with D-pad and activate the focused choice with A.
 	var campaign: Button = button_by_text(scene.overlay, "Campaign")
 	check(is_instance_valid(campaign), "Campaign choice exists")
@@ -304,7 +306,9 @@ func exercise() -> void:
 	scene.run.fragments = 100
 	var chest: Dictionary = scene.run._add_chest("common")
 	await frames(5)
-	check(scene.dock.is_open() and scene.dock.current_panel == "loot", "Completed wave opens controller-accessible loot")
+	check(scene.menu_open and root.gui_get_focus_owner() == button_by_text(scene.overlay,"Play round 2"),"Completed wave focuses the next board")
+	await activate_text(scene.overlay,"Chests")
+	check(scene.dock.is_open() and scene.dock.current_panel == "loot", "Optional controller-accessible loot")
 	var chests_before: int = scene.run.chests.size()
 	var fragments_before: int = scene.run.fragments
 	var chest_button: Button = button_by_id(scene.dock, "chest:" + str(chest.id))
@@ -316,7 +320,8 @@ func exercise() -> void:
 	check(scene.run.chests.size() == chests_before - 1 and scene.run.fragments == fragments_before - int(chest.cost), "A opens a chest and spends its fragment cost once")
 	await press(JOY_BUTTON_B)
 	await press(JOY_BUTTON_Y)
-	check(scene.menu_open, "Y opens the next-round difficulty selection")
+	check(scene.menu_open, "Y returns to the round summary")
+	await activate_text(scene.overlay,"Adjust difficulty")
 	await activate_text(scene.overlay, "Medium")
 	check(scene.puzzle_choice == "medium", "A changes next-round Sudoku difficulty")
 	await activate_text(scene.overlay, "Start next round")

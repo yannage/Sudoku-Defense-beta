@@ -1,0 +1,272 @@
+extends "res://demo/demo_main.gd"
+## Staged exclusively by build.py --private-test. The public project has no
+## trial script, test profile, stocked inventory or route into these controls.
+
+const TrialLoot = preload("res://scripts/loot.gd")
+const TRIAL_SEED := 2046
+const TRIAL_ROUNDS := [1, 5, 10, 15, 20]
+const TRIAL_COUNTS := [0, 7, 18, 45]
+const TITLES := {1:"First rush", 5:"Shield escort", 10:"Boss ambush", 15:"Breakthrough", 20:"Double breach"}
+const WARNINGS := {
+	1: "Runners arrive together. Catch the group at a bend.",
+	5: "Two shields protect the rush. Try splash behind the leader.",
+	10: "The boss draws fire. Leave someone watching the jump.",
+	15: "Guard the gate or catch the two jumping runners?",
+	20: "Two jumps, with a boss in between. Pick where to spend Bloom.",
+}
+
+var trial_round := 15
+var trial_count := 18
+var _in_trial := false
+var _before_launch: Dictionary = {}
+var _row_controls: Array = []
+var _trial_play: Button
+var _trial_warning: Label
+var _trial_detail: Label
+
+func _ready() -> void:
+	super._ready()
+	if "--smoke-test" in OS.get_cmdline_user_args():
+		print("SUDOKU_DEFENSE_BLOOM_PREVIEW_READY ", ProjectSettings.get_setting("application/config/version"))
+
+func _show_menu(initial: bool = false) -> void:
+	if has_active_run and not initial:
+		_show_pause_menu()
+		return
+	_in_trial = false
+	_before_launch.clear()
+	var box := _modal(970,664)
+	overlay.set_meta("trial_setup",true)
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation",28)
+	box.add_child(columns)
+	_menu_art(columns,"ONE WAVE    /    ONE BLOOM")
+	var setup := VBoxContainer.new()
+	setup.add_theme_constant_override("separation",10)
+	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	columns.add_child(setup)
+	setup.add_child(label("PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
+	setup.add_child(label("Sudoku Defense",35,WHITE))
+	_trial_warning = label("",18,WHITE)
+	_trial_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_trial_warning.custom_minimum_size.y = 55
+	setup.add_child(_trial_warning)
+	_trial_play = button("",_start_trial,true)
+	_trial_play.set_meta("menu_height",55)
+	setup.add_child(_trial_play)
+	_row_controls = [[_trial_play]]
+	_add_picker(setup,"HARD SIEGE    /    ROUND",TRIAL_ROUNDS,["01","05","10","15","20"],true)
+	_add_picker(setup,"STARTING BOARD",TRIAL_COUNTS,["Solve","7 towers","18 towers","Full"],false)
+	_trial_detail = label("",16,Color("bad0d5"))
+	_trial_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_trial_detail.custom_minimum_size.y = 51
+	setup.add_child(_trial_detail)
+	_add_actions(setup,[button("Fresh board",_start_fresh_board),button("Guided wave",_start_demo_guide)])
+	_add_actions(setup,[button("Settings",_show_settings.bind(true)),button("Quit demo",_request_quit)])
+	var trial_controls := label(_controller_hint("D-pad choose   ·   A select   ·   Y play   ·   B move Bloom in Prepare"),15,MUTED)
+	setup.add_child(trial_controls)
+	_update_trial()
+	_trial_play.grab_focus()
+
+func _add_actions(parent: VBoxContainer, actions: Array) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation",8)
+	parent.add_child(row)
+	for b: Button in actions:
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+	_row_controls.append(actions)
+
+func _add_picker(parent: VBoxContainer, heading: String, values: Array, captions: Array, is_round: bool) -> void:
+	parent.add_child(label(heading,14,MINT))
+	var choices: Array = []
+	for i in values.size():
+		var b := button(captions[i],_select_option.bind(is_round,values[i]))
+		b.set_meta("option",values[i])
+		b.set_meta("menu_height",48)
+		choices.append(b)
+	_add_actions(parent,choices)
+
+func _select_option(is_round: bool, value: int) -> void:
+	if is_round: trial_round = value
+	else: trial_count = value
+	_update_trial()
+
+func _update_trial() -> void:
+	_trial_play.text = "Play %02d    ·    %s" % [trial_round,TITLES[trial_round]]
+	_trial_warning.text = WARNINGS[trial_round]
+	_trial_detail.text = "Solve at your pace. Each answer grows a tower. Pick a 3×3 box for Bloom in Prepare." if trial_count == 0 else "Start with %d towers and gear. Pick one 3×3 box for Bloom. It fires when a threat arrives." % trial_count
+	for row in [1,2]:
+		for b: Button in _row_controls[row]:
+			var selected: bool = b.get_meta("option") == (trial_round if row == 1 else trial_count)
+			b.set_meta("picked",selected)
+			for state in ["normal","hover"]:
+				if selected:
+					var surface := UISkin.panel(Color("19483e"),MINT,6,6)
+					surface.border_width_bottom = 5
+					b.add_theme_stylebox_override(state,surface)
+				else:
+					UISkin.button(b)
+					break
+
+func _in_setup() -> bool:
+	return menu_open and is_instance_valid(overlay) and overlay.get_meta("trial_setup",false)
+
+func _controller_navigate(direction: Vector2i) -> void:
+	if not _in_setup():
+		super._controller_navigate(direction)
+		return
+	var focused := get_viewport().gui_get_focus_owner()
+	for i in _row_controls.size():
+		var options: Array = _row_controls[i]
+		var index := options.find(focused)
+		if index < 0: continue
+		var next_row: int = clampi(i + direction.y,0,_row_controls.size()-1)
+		var targets: Array = _row_controls[next_row]
+		var column := clampi(index + direction.x,0,targets.size()-1)
+		if direction.y != 0 and next_row in [1,2]:
+			for j in targets.size():
+				if targets[j].get_meta("picked",false): column = j
+		targets[column].grab_focus()
+		return
+	_trial_play.grab_focus()
+
+func _controller_action(action: String) -> void:
+	if _in_setup() and action == "advance":
+		_start_trial()
+		return
+	super._controller_action(action)
+
+func _start_trial() -> void:
+	if tutorial.active: tutorial.restore()
+	_in_trial = true
+	_before_launch.clear()
+	run.new_run(TRIAL_SEED,{"mode":"freeplay","puzzle_difficulty":"medium","combat_difficulty":"hard","solve_pace":"untimed"})
+	run.round_no = trial_round
+	run.max_rounds = trial_round
+	# Regenerate the actual round's puzzle, not the Round 1 puzzle with a new label.
+	if trial_round != 1: run._new_board()
+	var loot_rng := RandomNumberGenerator.new()
+	loot_rng.seed = 55567 + trial_round
+	var extras := ["blast","range","frost","rapid","electric","power","gravity","nova"]
+	for i in mini(8,trial_round / 5 * 2):
+		run.items.append(TrialLoot.make_item(loot_rng,"uncommon",trial_round,run._id(),extras[i],true))
+	# Match the campaign comparison's order so the 18-tower Round 15 trial
+	# reproduces the route pictured in the design proposal.
+	for i in 81:
+		if run.towers.size() >= trial_count: break
+		var cell := (i * 37) % 81
+		if run.board[cell] == 0:
+			run.place(cell,run.solution[cell])
+	if trial_count > 0:
+		_fit_trial_kit()
+		# Let the opening volley start with grown towers. Skip synthetic solve VFX.
+		run.update(0.8)
+		run.advance_phase()
+	run.drain_events()
+	_enter_trial()
+
+# Prebuilt examples use the same authored centers and gear at every solve
+# budget. Missing plants fall back to the closest unassigned tower. Manual
+# puzzles keep the same modules in Gear so the player can choose their fit.
+func _fit_trial_kit() -> void:
+	if trial_round == 1: return
+	var targets := [34,30,67] if trial_round == 20 else [32,39,55]
+	var level: int = {5:2,10:5,15:10,20:12}[trial_round]
+	var unassigned: Array[int] = _tower_cells()
+	for index in targets.size():
+		var center: Vector2 = run.cell_position(targets[index])
+		var cell := -1
+		var nearest := INF
+		for candidate in unassigned:
+			var distance: float = center.distance_squared_to(run.cell_position(candidate))
+			if distance < nearest:
+				cell = candidate
+				nearest = distance
+		if cell < 0: break
+		unassigned.erase(cell)
+		run.towers[cell].level = level if index == 0 else maxi(1,int(level * 0.8))
+		if index > 0: continue
+		for kind in ["blast","rapid","power"]:
+			for gear: Dictionary in run.items:
+				if gear.kind == kind:
+					run.equip_item(cell,gear.id)
+					break
+
+func _enter_trial() -> void:
+	_cancel_camera_controls()
+	_clear_wrong_guess_feedback()
+	_close_controller_numbers()
+	cleanup_fast = false
+	reserve_mode = false
+	armed_item = ""
+	manual_pause = false
+	selected_number = 0
+	selected_cell = -1
+	has_active_run = true
+	dock.reset_for_run()
+	world.setup(run)
+	world.set_selected(-1,0)
+	last_phase = run.phase
+	_close_overlay()
+	if run.phase == "solve":
+		_select(_trial_first_blank(),false,false)
+	else:
+		_toast(_controller_hint("B move Bloom    ·    Y launch") if controller_used else "B moves Bloom. Press Enter or choose Launch wave.")
+
+func _trial_first_blank() -> int:
+	for i in 81:
+		if run.board[i] == 0 and run.candidates(i).size() == 1: return i
+	return run.board.find(0)
+
+func _advance() -> void:
+	if _in_trial and run.phase == "prep":
+		_before_launch = run.save_data()
+	super._advance()
+
+func _retry_defense() -> void:
+	if _before_launch.is_empty() or not run.load_data(_before_launch):
+		_start_trial()
+		return
+	run.drain_events()
+	_enter_trial()
+
+func _start_fresh_board() -> void:
+	_in_trial = false
+	super._start_fresh_board()
+
+func _start_demo_guide() -> void:
+	_in_trial = false
+	super._start_demo_guide()
+
+func _show_demo_end(defended: bool, final_score: int) -> void:
+	if not _in_trial:
+		super._show_demo_end(defended,final_score)
+		return
+	has_active_run = false
+	var box := _modal(640,510)
+	box.add_child(label("ROUND %02d    /    %s" % [trial_round,str(TITLES[trial_round]).to_upper()],15,MINT))
+	box.add_child(label("Perfect defense" if run.wave_damage == 0 else ("Core held" if defended else "Core fell"),32,WHITE))
+	var details := "%d defeated    ·    %d core damage    ·    %.1f s at 1×" % [run.kills,run.wave_damage,run.battle_time]
+	box.add_child(label(details,18,WHITE))
+	var effect := "Bloom caught %d %s." % [run.bloom_hits,"enemy" if run.bloom_hits == 1 else "enemies"] if run.bloom_used else "No enemies triggered Bloom."
+	box.add_child(label(effect,19,AMBER))
+	var tip := "Try the same defense with fewer towers, or solve this board yourself."
+	if run.wave_leaks.get("boss",0) > 0:
+		tip = "The boss broke through. Try Strongest near the gate and leave the exit on First."
+	elif run.wave_leaks.get("runner",0) > 0:
+		tip = "Runners slipped by. Try Frost on a tower beyond the first bend."
+	elif run.wave_damage > 0:
+		tip = "The line broke. Try splash damage where enemies bunch up."
+	elif not run.bloom_used:
+		tip = "Your towers held without help. Try a harder wave or fewer towers."
+	var advice := label(tip,17,Color("bad0d5"))
+	advice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	advice.custom_minimum_size.y = 52
+	box.add_child(advice)
+	var replay := button("Retry defense",_retry_defense,true)
+	box.add_child(replay)
+	box.add_child(button("Choose a round or board",_leave_round))
+	box.add_child(button("Play a fresh board",_start_fresh_board))
+	box.add_child(button("Quit demo",_request_quit))
+	replay.grab_focus()

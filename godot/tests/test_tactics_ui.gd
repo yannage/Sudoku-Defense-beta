@@ -120,7 +120,7 @@ func exercise_layout(window_size: Vector2i) -> void:
 	var visible_text: Array[String] = []
 	for text_label in scene.overlay.find_children("*","Label",true,false): visible_text.append(text_label.text)
 	check("WAVE INTEL  /  ROUND %02d" % scene.run.round_no in visible_text,"Intel names the current round")
-	check("Current corruption: %d  ·  Enemy health ×%.2f\nOne enemy arrives every %.2f seconds." % [int(scene.run.corruption),float(forecast.corruption_multiplier),float(forecast.spawn_interval)] in visible_text,"Visible corruption multiplier and spawn interval match the model")
+	check("Current corruption: %d  ·  Enemy health ×%.2f\n%d packs · Clear the route to bring in the next pack." % [int(scene.run.corruption),float(forecast.corruption_multiplier),int(forecast.pack_count)] in visible_text,"Visible corruption multiplier and pack count match the model")
 	for control in scene.overlay.find_children("*","Control",true,false):
 		if control.has_meta("forecast_total"):
 			check(control.text == "%d enemies incoming" % int(forecast.count),"Visible total exactly matches the current wave")

@@ -7,6 +7,7 @@ const MODULE_COLORS: Dictionary = {"rapid":Color("6de8ff"), "electric":Color("c6
 const VoxelMaterial = preload("res://scripts/voxel_material.gd")
 const SeedPlanting = preload("res://scripts/seed_planting.gd")
 const BoardTransition = preload("res://scripts/board_transition.gd")
+const BloomArt = preload("res://scripts/bloom_art.gd")
 const CameraOrbit = preload("res://scripts/camera_orbit.gd")
 const EnemyHealth = preload("res://scripts/enemy_health.gd")
 const EnemyHealthShader = preload("res://assets/enemy_health.gdshader")
@@ -28,6 +29,10 @@ var _tiles: Array[MeshInstance3D] = []
 var _labels: Array[Label3D] = []
 var _tower_nodes: Dictionary = {}
 var _enemy_nodes: Dictionary = {}
+var _bloom = BloomArt.new()
+var _bloom_layer: Node3D
+var _shoots: Array[MeshInstance3D] = []
+var _trace: Array[MeshInstance3D] = []
 var _route_root: Node3D
 var _route_markers: Array[MeshInstance3D] = []
 var _fx_root: Node3D
@@ -71,6 +76,7 @@ var _camera_orbit = CameraOrbit.new()
 
 func setup(model: RefCounted) -> void:
 	run = model
+	_bloom = BloomArt.new()
 	_camera_orbit.clear()
 	_rng.seed = 44219
 	if camera == null:
@@ -83,6 +89,7 @@ func setup(model: RefCounted) -> void:
 	set_attachment_preview(-1,"",false)
 	set_attachment_targets(false)
 	_sync_board(true)
+	_sync_bloom(0.0)
 
 func _build_world() -> void:
 	if VoxelMaterial.safe_profile():
@@ -95,6 +102,14 @@ func _build_world() -> void:
 	add_child(_fx_root)
 	_route_root = Node3D.new()
 	_world.add_child(_route_root)
+	_bloom_layer = Node3D.new()
+	_bloom_layer.name = "Bloom"
+	_world.add_child(_bloom_layer)
+	for i in range(5):
+		var spark := _box(_world, Vector3.ZERO, Vector3.ONE*(0.15-i*0.021), Color("fff4b3"), true)
+		spark.visible = false
+		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_trace.append(spark)
 	_environment = Environment.new()
 	_environment.background_mode = Environment.BG_COLOR
 	_environment.background_color = Color("09151d")
@@ -272,6 +287,7 @@ func tick(dt: float) -> void:
 		camera.h_offset += sin(_clock * 74.0) * _shake * 0.06
 		camera.v_offset += cos(_clock * 91.0) * _shake * 0.06
 	_sync_board(false)
+	_sync_bloom(dt)
 	_sync_towers(dt)
 	_sync_attachment_targets()
 	if is_instance_valid(_attachment_hover):
@@ -485,6 +501,34 @@ func _sync_board(force: bool) -> void:
 		_route_signature = route_signature
 		_build_route(route)
 
+func _sync_bloom(dt: float) -> void:
+	if _bloom.refresh(run,dt,reduced_motion):
+		for child: Node3D in _bloom_layer.get_children():
+			child.hide()
+			child.queue_free()
+		_shoots.clear()
+		for stroke: Dictionary in _bloom.lines:
+			var mark := _line_box(_bloom_layer,stroke.a,stroke.b,stroke.width,stroke.color)
+			mark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for part: Dictionary in _bloom.roots:
+			var shoot := _box(_bloom_layer,part.base,part.size,part.color,true)
+			shoot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_shoots.append(shoot)
+		_update_palette(BoardTransition.eased(_morph))
+	_bloom_layer.visible = _route_root.visible
+	for i in range(_shoots.size()):
+		var part: Dictionary = _bloom.roots[i]
+		var amount: float = _bloom.growth(part,run.bloom_remaining,reduced_motion)
+		var sprout := _shoots[i]
+		sprout.visible = amount > 0.005
+		if not sprout.visible: continue
+		sprout.scale = Vector3(part.size)*amount
+		sprout.position.y = 0.06 + (float(part.base.y)+float(part.size.y)*0.5)*amount
+	var glow: Array[Vector3] = _bloom.trace(run)
+	for i in range(_trace.size()):
+		_trace[i].visible = i < glow.size()
+		if _trace[i].visible: _trace[i].position = glow[i]
+
 func _update_palette(blend: float) -> void:
 	if run == null:
 		return
@@ -500,6 +544,8 @@ func _update_palette(blend: float) -> void:
 		var dark: Color = Color("142b30") if block_even else Color("193439")
 		if i < givens.size() and bool(givens[i]):
 			dark = dark.lightened(0.025)
+		if _bloom.highlights(i):
+			dark = Color("337353") if _bloom.active else BloomArt.SOIL
 		if selected_cell >= 0 and (row == selected_cell / 9 or col == selected_cell % 9):
 			flat = flat.lerp(Color("729e8c"), 0.25)
 			dark = dark.lightened(0.045)
@@ -603,7 +649,13 @@ func _sync_towers(dt: float) -> void:
 			head.rotation.y = lerp_angle(head.rotation.y, angle, 1.0 if reduced_motion else minf(1.0, dt * 18.0))
 		var recoil: float = maxf(0.0, float(entry.get("recoil", 0.0)) - dt * 3.7)
 		entry["recoil"] = recoil
-		(entry["barrel"] as Node3D).position.z = 0.25 - recoil * 0.16
+		(entry["barrel"] as Node3D).position.z = 0.25 - (0.0 if reduced_motion else recoil * 0.16)
+		var cap: MeshInstance3D = entry.cap
+		var charge := 0.0
+		if not reduced_motion and run.phase == "battle" and not attachments.is_empty() and float(tower.cooldown) > 0:
+			charge = 1.0 - smoothstep(0.0,0.22,float(tower.cooldown))
+		cap.scale.y = 0.06 + charge*0.065
+		cap.material_override = _material(BloomArt.LIGHT,true) if charge > 0.6 else entry.cap_material
 
 func _build_tower(cell: int, tower: Dictionary, signature: String) -> Dictionary:
 	var color: Color = _family(int(tower.get("number", 1)))
@@ -640,7 +692,7 @@ func _build_tower(cell: int, tower: Dictionary, signature: String) -> Dictionary
 	body.add_child(head)
 	head.position.y = head_y
 	_box(head, Vector3.ZERO, Vector3(0.38, 0.2, 0.31), Color("526f71"))
-	_box(head, Vector3(0, 0.125, 0), Vector3(0.25, 0.06, 0.23), color.darkened(0.12))
+	var cap := _box(head, Vector3(0, 0.125, 0), Vector3(0.25, 0.06, 0.23), color.darkened(0.12))
 	var barrel: Node3D = Node3D.new()
 	head.add_child(barrel)
 	barrel.position.z = 0.25
@@ -649,7 +701,7 @@ func _build_tower(cell: int, tower: Dictionary, signature: String) -> Dictionary
 	var level: int = int(tower.get("level", 1))
 	for j: int in range(mini(level - 1, 4)):
 		_box(body, Vector3(-0.25 + float(j) * 0.15, 0.20, 0.29), Vector3(0.065, 0.045, 0.04), Color("ffe6a3"), true)
-	return {"node":node, "body":body, "seed":seed_node, "head":head, "barrel":barrel, "signature":signature, "recoil":0.0, "layers":layers, "head_y":head_y}
+	return {"node":node, "body":body, "cap":cap, "cap_material":cap.material_override, "seed":seed_node, "head":head, "barrel":barrel, "signature":signature, "recoil":0.0, "layers":layers, "head_y":head_y}
 
 func _module(parent: Node3D, kind: String, y: float) -> void:
 	var color: Color = MODULE_COLORS.get(kind, Color("ffb5d5"))
@@ -709,6 +761,8 @@ func _sync_enemies(dt: float) -> void:
 		var health_material: ShaderMaterial = bar.material_override
 		health_material.set_shader_parameter("fill_ratio",ratio)
 		health_material.set_shader_parameter("fill_color",EnemyHealth.color_for(ratio))
+		var ice: Node3D = entry.ice
+		ice.visible = float(enemy.get("slow_time",0.0)) > 0.0
 		var shield: Node3D = entry.get("shield")
 		if shield != null: shield.visible = bool(enemy.get("shield_ready",false))
 		var marker: Node3D = entry.get("blink_marker")
@@ -748,6 +802,9 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 			_box(body, Vector3(x, 0.26, 0), Vector3(0.12, 0.25, 0.43), color)
 	if kind == "boss":
 		body.scale = Vector3.ONE * 1.45
+		_box(body,Vector3(0,0.435,0),Vector3(0.41,0.055,0.09),BloomArt.CROWN,true)
+		_box(body,Vector3(0,0.535,0),Vector3(0.093,0.18,0.093),BloomArt.CROWN,true)
+		_box(body,Vector3(0,0.31,0.18),Vector3(0.105,0.105,0.105),Color("ffd782"),true)
 		for x: float in [-0.16, 0.16]:
 			_box(body, Vector3(x, 0.5, 0), Vector3(0.09, 0.25, 0.09), Color("f6d5ff"), true)
 	var bar := MeshInstance3D.new()
@@ -789,7 +846,11 @@ func _build_enemy(enemy: Dictionary) -> Dictionary:
 		badge = Node3D.new()
 		body.add_child(badge)
 		_box(badge,Vector3(0,0.46,0),Vector3(0.18,0.16,0.18),Color("deb2ff"),true)
-	return {"node":node, "body":body, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
+	var ice := Node3D.new()
+	node.add_child(ice)
+	for x: float in [-0.18,0.18]:
+		_box(ice,Vector3(x,0.05,0.14),Vector3(0.145,0.15,0.145),Color("a9e7ff"),true)
+	return {"node":node, "body":body, "ice":ice, "bar":bar, "shield":shield,"blink_marker":marker,"blink_badge":badge}
 
 func _build_route(route: Array) -> void:
 	_route_markers.clear()
@@ -878,6 +939,20 @@ func play_event(event: Dictionary) -> void:
 		pos = Vector3(p.x - 4.0, 0.14, p.y - 4.0)
 	var color: Color = event.get("color", Color("8ee7ca")) if event.get("color") is Color else Color("8ee7ca")
 	match kind:
+		"bloom":
+			if not reduced_motion:
+				_ring(pos,BloomArt.LEAF,1.58,0.42)
+				_burst(pos,BloomArt.CROWN,15,1.05)
+		"grid_complete":
+			if not reduced_motion:
+				_ring(Vector3.ZERO,BloomArt.CROWN,5.72,0.72)
+				for x in [-3,3]:
+					for z in [-3,3]:
+						_burst(Vector3(x,0.35,z),BloomArt.CROWN,7,1.05)
+		"spawn":
+			if event.get("kind") == "boss" and not reduced_motion:
+				_ring(pos,BloomArt.CROWN,0.99,0.55)
+				_burst(pos,Color("d06cdd"),10,0.75)
 		"plant":
 			if run != null and str(run.get("phase")) == "solve" and not bool(event.get("illegal",false)):
 				_start_seed_planting(cell, int(event.get("number",0)))
@@ -904,22 +979,38 @@ func play_event(event: Dictionary) -> void:
 				var head: Node3D = entry["head"]
 				source.y = head.position.y
 				entry["recoil"] = 1.0
-				color = _family(int((run.get("towers") as Dictionary)[cell].get("number", 1)))
+				color = _family(int(event.get("number",1)))
+			if _beams.size() >= 64: return
 			var target3: Vector3 = Vector3(target.x - 4, 0.30, target.y - 4)
 			var beam: MeshInstance3D = _line_box(_fx_root, source, target3, 0.035, color.lightened(0.20))
 			_beams.append({"node":beam,"life":0.11,"max_life":0.11})
-			_burst(target3, color, 3, 0.30)
+			if not reduced_motion: _burst(target3, color, 1, 0.30)
 		"hit":
-			_burst(pos + Vector3(0, 0.23, 0), color, 3, 0.3)
+			if not reduced_motion: _burst(pos + Vector3(0, 0.23, 0), color, 1, 0.3)
 		"blink":
+			if reduced_motion: return
 			var start: Vector2 = event.origin
+			var index := 0
+			for stop: Vector3 in BloomArt.arc(start,event.pos):
+				var pulse := _box(_fx_root,stop,Vector3.ONE*(0.072+index*0.008),BloomArt.BLINK,true)
+				pulse.rotation.z = PI/4
+				pulse.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				_beams.append({"node":pulse,"life":0.12+0.019*index})
+				index += 1
 			_ring(Vector3(start.x-4.0,0.12,start.y-4.0),color,0.56,0.38)
 			_ring(pos,color,0.75,0.44)
 		"shield_break":
-			if not reduced_motion: _burst(pos + Vector3(0,0.3,0),color,8,0.6)
+			if reduced_motion: return
+			_burst(pos + Vector3(0,0.3,0),color,8,0.6)
+			for side in [-1,1]:
+				var shard := _box(_fx_root,pos+Vector3(0.09*side,0.20,0),Vector3(0.13,0.19,0.06),color,true)
+				_particles.append({"node":shard,"velocity":Vector3(side*0.91,1.05,-0.3),"life":0.47,"size":0.16,"shape":Vector3(0.85,1.24,0.37)})
 			_ring(pos,color,0.72,0.35)
 		"kill":
-			_burst(pos + Vector3(0, 0.2, 0), Color("f3b883"), 8, 0.85)
+			if event.get("kind") == "boss" and not reduced_motion:
+				_burst(pos+Vector3.UP*0.42,BloomArt.CROWN,21,1.42)
+				_ring(pos,Color("dda0f1"),1.65,0.58)
+			_burst(pos + Vector3(0, 0.2, 0), Color("f3b883"), 5, 0.85)
 			_burst(pos + Vector3(0, 0.3, 0), Color("b89be8"), 3, 1.2)
 		"leak":
 			_shake = 0.45
@@ -930,7 +1021,9 @@ func play_event(event: Dictionary) -> void:
 		"phase":
 			_last_board = ""
 			if str(run.get("phase")) != "solve": _clear_seed_plantings()
-			if str(run.get("phase")) == "battle":
+			if event.get("phase") == "prep" and not run.recent_moves.is_empty() and not reduced_motion:
+				_ring(_cell_pos(int(run.recent_moves.back())),BloomArt.CROWN,0.82,0.51)
+			if event.get("phase") == "battle" and not reduced_motion:
 				_ring(Vector3.ZERO, Color("78dcc3"), 6.0, 0.8)
 
 func _foundation_corner(parent: Node3D, index: int, color: Color) -> Node3D:
@@ -1049,7 +1142,7 @@ func _update_fx(dt: float) -> void:
 		p["velocity"] = velocity
 		node.position += velocity * dt
 		node.rotation += Vector3(2.3, 3.7, 1.7) * dt
-		node.scale = Vector3.ONE * float(p["size"]) * minf(1.0, float(p["life"]) * 5.0)
+		node.scale = Vector3(p.get("shape",Vector3.ONE)) * float(p["size"]) * minf(1.0, float(p["life"]) * 5.0)
 	for i: int in range(_beams.size() - 1, -1, -1):
 		var beam: Dictionary = _beams[i]
 		beam["life"] = float(beam["life"]) - dt

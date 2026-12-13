@@ -284,6 +284,8 @@ func practice_cancellation_and_stale() -> void:
 
 func practice_without_prior_run() -> void:
 	await make_scene(0,false)
+	named("Extras   ·   Practice & more").grab_focus()
+	await press(JOY_BUTTON_A)
 	var guide := named("Guided first round")
 	check(guide != null and not scene.has_active_run,"Initial menu has practice without an active real run")
 	guide.grab_focus()

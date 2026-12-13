@@ -24,6 +24,10 @@ var _voice_cursor: int = 0
 var _last_shot: float = -100.0
 var _last_kill: float = -100.0
 var _last_hit: float = -100.0
+var _last_jump := -100.0
+var _last_crack := -100.0
+var _last_solve := -100.0
+var _last_bloom := -100.0
 
 func _ready() -> void:
 	setup()
@@ -39,6 +43,10 @@ func setup() -> void:
 		var path: String = AUDIO_ROOT + clip_name + ".wav"
 		if ResourceLoader.exists(path):
 			_clips[clip_name] = load(path)
+	# Synthesize short original one-shots once. Playback uses the same voice
+	# pool and device volume settings as the existing sounds.
+	for cue: String in ["bloom","jump","crack","solved"]:
+		_clips[cue] = _garden_cue(cue)
 	for i: int in VOICE_COUNT:
 		var voice := AudioStreamPlayer.new()
 		voice.name = "EffectVoice%02d" % i
@@ -111,19 +119,39 @@ func play_event(event: Dictionary) -> void:
 	var event_type: String = str(event.get("type", ""))
 	var now: float = Time.get_ticks_msec() * 0.001
 	match event_type:
+		"bloom":
+			_last_bloom = now
+			_play("bloom",-3.0)
+		"grid_complete":
+			_last_solve = now
+			_play("solved",-4.0)
+		"shield_break":
+			if now - _last_crack < 0.085: return
+			_last_crack = now
+			_play("crack",-7.0)
+		"blink":
+			if now - _last_jump < 0.09: return
+			_last_jump = now
+			_play("jump",-6.0)
+		"spawn":
+			if event.get("kind") == "boss": _play("blast",-7.0,0.58)
 		"plant", "seed":
 			_begin_interaction()
 			var number: int = int(event.get("number", 1))
 			var pitch: float = pow(2.0, float([0, 2, 4, 7, 9][posmod(number - 1, 5)]) / 24.0)
 			_play("illegal" if bool(event.get("illegal", false)) else "plant", -3.0, pitch)
 		"shot":
-			if now - _last_shot < SHOT_INTERVAL:
+			if now - _last_shot < SHOT_INTERVAL or now - _last_bloom < 0.13:
 				return
 			_last_shot = now
 			var kind: String = str(event.get("kind", ""))
 			var clip_name: String = kind if kind in ["electric", "frost", "blast"] else "shot"
 			_play(clip_name, -10.0, 0.94 + float(posmod(int(event.get("cell", 0)), 5)) * 0.035, false)
 		"kill":
+			if event.get("kind") == "boss":
+				_play("chest_rare",-6.0,0.82)
+				_play("blast",-6.0,0.75)
+				return
 			if now - _last_kill < KILL_INTERVAL:
 				return
 			_last_kill = now
@@ -137,6 +165,7 @@ func play_event(event: Dictionary) -> void:
 			_play("leak", -4.0)
 		"phase":
 			var phase: String = str(event.get("phase", event.get("text", ""))).to_lower()
+			if phase == "prep" and now - _last_solve < 0.65: return
 			_play("victory" if phase == "won" else "loot" if phase == "loot" else "phase", -4.5)
 		"loot", "chest_drop", "chestDrop":
 			_play("loot", -7.0)
@@ -185,3 +214,47 @@ func _play(clip_name: String, gain_db: float = -6.0, pitch: float = 1.0, importa
 	chosen.volume_db = gain_db + linear_to_db(master_volume * effects_volume)
 	chosen.pitch_scale = pitch
 	chosen.play()
+
+# A low wooden knock and rising plucked fifth for roots, a downward glass
+# sweep for a jump, short brittle overtones for shield shards and a four-note
+# cadence for a complete grid. Sound generation never advances the run RNG.
+static func _garden_cue(cue: String) -> AudioStreamWAV:
+	const RATE := 16000
+	var length: float = {"bloom":0.62,"jump":0.22,"crack":0.14,"solved":0.84}[cue]
+	var data := PackedByteArray()
+	var size := roundi(length*RATE)
+	data.resize(size*2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 719
+	var notes := PackedFloat32Array([392.0,493.88,587.33,783.99])
+	for i in range(size):
+		var t := float(i)/RATE
+		var value := 0.0
+		match cue:
+			"bloom":
+				var phase := TAU*(82.0*t+4.1*(1.0-exp(-36.0*t)))
+				value = (0.61*sin(phase)+0.19*sin(phase*2.01))*exp(-8.5*t)
+				value += 0.12*rng.randf_range(-1.0,1.0)*exp(-40.0*t)
+				for j in range(2):
+					var age := t-0.047-j*0.064
+					if age > 0:
+						var hz := 392.0 if j == 0 else 587.33
+						value += 0.22*sin(TAU*hz*age)*smoothstep(0.0,0.009,age)*exp(-9.0*age)
+			"jump":
+				value = (0.34*sin(TAU*t*(1280.0-2310.0*t))+0.12*sin(TAU*t*(650.0-930.0*t)))*exp(-10.0*t)
+			"crack":
+				value = 0.53*rng.randf_range(-1.0,1.0)*exp(-93.0*t)
+				value += (0.34*sin(TAU*1740.0*t)+0.21*sin(TAU*2851.0*t))*exp(-27.0*t)
+			"solved":
+				for j in range(notes.size()):
+					var age := t-0.076*j
+					if age < 0.0: break
+					var phase := TAU*age*notes[j]
+					value += (0.30*sin(phase)+0.08*sin(2.01*phase))*smoothstep(0.0,0.009,age)*exp(-5.4*age)
+		value *= smoothstep(0.0,0.002,t)*smoothstep(0.0,0.035,length-t)
+		data.encode_s16(i*2,roundi(32767.0*clampf(value,-0.99,0.99)))
+	var sample := AudioStreamWAV.new()
+	sample.format = AudioStreamWAV.FORMAT_16_BITS
+	sample.mix_rate = RATE
+	sample.data = data
+	return sample

@@ -8,6 +8,8 @@ var failures: Array[String] = []
 
 func _initialize() -> void:
 	_test_puzzle()
+	_test_bloom_rules()
+	_test_bloom_defense()
 	_test_actions()
 	_test_equipment()
 	_test_save()
@@ -368,3 +370,78 @@ func _test_campaign() -> void:
 		if stage<50: run.next_round()
 	print("Balance: solved-grid medium campaign cleared ",cleared,"/50; core ",run.health,"; family levels ",run.family_levels.slice(1))
 	_check(cleared==50 and run.phase=="won","Full campaign viable with earned upgrades and loot")
+
+func _test_bloom_rules() -> void:
+	var modern = _game(2046,{"puzzle_difficulty":"medium","combat_difficulty":"hard"})
+	var prior: Dictionary = modern.save_data()
+	for key in ["bloom","wave_leaks","wave_damage","gear_presets"]: prior.state.erase(key)
+	var legacy = Run.new()
+	_check(legacy.load_data(prior) and not legacy.modern and legacy.bloom_boxes().is_empty(),"Unmarked legacy saves stay on their original rules")
+	_plant(modern,81)
+	_plant(legacy,81)
+	_check(modern.credits == 166 and legacy.credits == 508,"Perfect Medium income is front loaded without changing legacy earnings")
+	_check(modern.towers.size() == 45 and legacy.score == modern.score,"A full solve keeps every tower and the full score")
+	_check(modern.drain_events().filter(func(e): return e.type == "grid_complete").size() == 1,"Full solve celebrates exactly once")
+	legacy.advance_phase()
+	_check(legacy.bloom_box == -1 and not legacy.set_bloom(0).ok,"Classic Prepare never arms Bloom")
+	legacy.advance_phase()
+	legacy.update(2.0)
+	var old_battle = Run.new()
+	_check(old_battle.load_data(legacy.save_data()) and not old_battle.modern,"Original timing survives a second save and load")
+	_check(is_equal_approx(old_battle.wave_stats().spawn_interval,0.94),"Legacy timing is retained")
+	var target := {}
+	_check(is_equal_approx(modern._volley_damage(target,0,9.0),9.0),"First hit in box is full strength")
+	_check(is_equal_approx(modern._volley_damage(target,1,9.0),9.0*Run.SHARED_HIT_FACTOR),"Duplicate direct fire in a box has diminishing returns")
+	_check(is_equal_approx(modern._volley_damage(target,3,9.0),9.0),"A different box has an independent volley")
+	_check(is_equal_approx(modern._volley_damage(target,0,9.0),9.0),"A lone rapid tower keeps its fire rate")
+	_check(is_equal_approx(legacy._volley_damage(target,1,9.0),9.0),"Legacy volleys remain unmodified")
+	var empty = _game()
+	empty.advance_phase()
+	_check(empty.bloom_boxes().is_empty() and empty.bloom_box == -1 and not empty.set_bloom(0).ok,"No seeds means no legal Bloom target")
+
+func _test_bloom_defense() -> void:
+	var run = _game(2046,{"puzzle_difficulty":"medium","combat_difficulty":"hard"})
+	run.round_no = 15
+	run._new_board()
+	for index in range(81):
+		if run.towers.size() == 18: break
+		var cell := (index*37)%81
+		if run.board[cell] == 0: run.place(cell,run.solution[cell])
+	_check(not run.set_bloom(4).ok,"Solve stays independent of targeting")
+	run.advance_phase()
+	var boxes: Array[int] = run.bloom_boxes()
+	_check(boxes.has(2) and boxes.has(4) and boxes.has(run.bloom_box),"Round 15 includes entrance and jump choices and a valid default")
+	_check(run.prep_blink_landing().is_equal_approx(Vector2(4.5,3.0)) and run.bloom_covers(4,run.prep_blink_landing()),"Center roots cover the actual blink destination")
+	_check(run.set_bloom(4).ok and not run.set_bloom(0).ok and not run.set_bloom(9).ok and run.bloom_box == 4,"An invalid box never displaces the legal choice")
+	var prep: Dictionary = run.save_data()
+	run.advance_phase()
+	_check(run.set_bloom(2).ok and run.set_bloom(4).ok,"A live wave can be retargeted until Bloom fires")
+	var fired := 0
+	var resumed = Run.new()
+	var restored := false
+	for i in range(1000):
+		if run.phase != "battle": break
+		run.update(0.05)
+		if restored: resumed.update(0.05)
+		for event in run.drain_events():
+			if event.type != "bloom": continue
+			fired += 1
+			_check(event.box == 4 and event.pos == Vector2(4,4),"Bloom event identifies the chosen region")
+			_check(run.bloom_used and run.bloom_hits > 0 and not run.set_bloom(2).ok,"One hit spends the wave's charge and locks targeting")
+			var save: Dictionary = JSON.parse_string(JSON.stringify(run.save_data()))
+			restored = resumed.load_data(save)
+			_check(restored and resumed.modern and resumed.bloom_used and resumed.bloom_remaining > 0.0,"Mid-Bloom reload retains the timed roots")
+			save.state.bloom.box = 12
+			_check(not resumed.load_data(save),"Corrupt Bloom region is rejected")
+	_check(fired == 1 and run.phase == "loot","The trial fires exactly once and settles")
+	_check(run.wave_damage == run.combat_report.core_damage and run.wave_leaks == run.combat_report.leaks,"Wave damage is counted before end-of-wave healing")
+	_check(restored and _equal(run.save_data(),resumed.save_data()),"Mid-Bloom reload preserves the rest of the wave")
+	var alternative = Run.new()
+	_check(alternative.load_data(prep) and alternative.set_bloom(8).ok,"Restore a valid alternate target on the very same seed")
+	alternative.advance_phase()
+	for i in range(1000):
+		if alternative.phase != "battle": break
+		alternative.update(0.05)
+	_check(alternative.phase == "loot" and run.wave_damage < alternative.wave_damage,"Placement changes the outcome of the Round 15 test")
+	run.next_round()
+	_check(run.bloom_box == -1 and not run.bloom_used and run.bloom_hits == 0 and run.bloom_remaining == 0.0 and run.wave_damage == 0 and run.wave_leaks.is_empty(),"Next board gets a fresh charge and empty wave report")

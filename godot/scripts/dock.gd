@@ -1,6 +1,7 @@
 class_name DefenseDock
 extends Control
 
+const GearPlan = preload("res://scripts/gear_plan.gd")
 const StrategyFeedback = preload("res://scripts/strategy_feedback.gd")
 
 signal changed(result: Dictionary)
@@ -70,6 +71,9 @@ var controller_context_phase := ""
 var _controller_focus_id := ""
 var _controller_tower: Dictionary = {}
 var _controller_picker_count := -1
+var _loadout_key := ""
+var _loadout_page := 0
+var _confirm_replace := false
 
 func _hint(text: String) -> String:
 	return str(controller_hint.call(text)) if controller_hint.is_valid() else text
@@ -133,6 +137,10 @@ func open_controller_picker(slot: int) -> void:
 	open_panel("bag",controller_workshop_cell,true)
 
 func controller_back() -> bool:
+	if not _loadout_key.is_empty():
+		if _confirm_replace: _show_plan(_loadout_key)
+		else: _hide_plan()
+		return true
 	if not validate_controller_context(): return false
 	if pointer_socket_picker: open_panel("tower",controller_workshop_cell)
 	elif controller_picker_slot >= 0: open_controller_workshop(controller_workshop_cell,controller_picker_slot)
@@ -279,8 +287,11 @@ func _apply_layout() -> void:
 		_shell.position = Vector2(16, top)
 		_shell.size = Vector2(_layout_size.x - 32, _layout_size.y - top - 16)
 	else:
-		_shell.position = Vector2(_layout_size.x - 340, 96)
-		_shell.size = Vector2(320, maxf(300, _layout_size.y - 204))
+		# The wide-phone HUD has shorter bars. Use the freed height so the
+		# target row and the whole quick-fit action fit above the footer.
+		var top := 76.0 if _layout_size.y < 700 else 96.0
+		_shell.position = Vector2(_layout_size.x - 340, top)
+		_shell.size = Vector2(320, maxf(300, _layout_size.y - top - 108))
 
 func setup(game_run) -> void:
 	run = game_run
@@ -313,6 +324,8 @@ func _build_shell() -> void:
 func open_panel(kind: String, cell: int = -1, preserve_controller_context: bool = false) -> void:
 	if not preserve_controller_context: cancel_controller_context()
 	current_panel = kind
+	_loadout_key = ""
+	_confirm_replace = false
 	if is_instance_valid(_scroll): _scroll.scroll_vertical = 0
 	if cell >= 0:
 		if cell != selected_cell: _selected_module_ids.clear()
@@ -336,6 +349,8 @@ func _focus_current() -> void:
 			_scroll.ensure_control_visible.call_deferred(_focus_target)
 
 func close_panel(preserve_armed: bool = false) -> void:
+	_loadout_key = ""
+	_confirm_replace = false
 	cancel_controller_context()
 	_clear_family_preview()
 	_opened = false
@@ -429,12 +444,18 @@ func refresh(preserve_focus: bool = true) -> void:
 		tab_icon.size = Vector2(20,20)
 		tabs.add_child(tab_button)
 		if tab_kind == current_panel and current_panel != "loot": _focus_target = tab_button
+	var bag_view := current_panel == "bag" and controller_picker_slot < 0
+	if bag_view and not _loadout_key.is_empty(): title.text = "LOADOUTS"
 	var money: HBoxContainer = HBoxContainer.new()
 	_body.add_child(money)
 	var credits: Label = _label("%d CREDITS" % int(run.credits), 13, GOLD)
 	credits.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	money.add_child(credits)
-	money.add_child(_label("%d FRAGMENTS" % int(run.fragments), 12, Color("b6a4ed")))
+	if bag_view and not _portrait:
+		# The main HUD still shows both currencies.
+		money.add_child(_plan_button())
+	else:
+		money.add_child(_label("%d FRAGMENTS" % int(run.fragments), 12, Color("b6a4ed")))
 	if _portrait and current_panel != "loot":
 		# Keep a whole module tile reachable below the board. The top HUD already
 		# shows resources; combine navigation and close into one touch-sized row.
@@ -477,11 +498,14 @@ func refresh(preserve_focus: bool = true) -> void:
 			"tower": _tower_panel(content)
 			"bag":
 				if controller_context_active() and controller_picker_slot >= 0: _controller_picker_panel(content)
-				else: _bag_panel(content)
+				else:
+					if _portrait: content.add_child(_plan_button())
+					if _loadout_key.is_empty(): _bag_panel(content)
+					else: _plan_panel(content)
 			"camp": _camp_panel(content)
 		if _portrait: _apply_touch_sizes(_body)
 		_scroll.set_deferred("scroll_vertical", old_scroll)
-		if current_panel == "bag" and run.towers.has(selected_cell) and controller_picker_slot < 0:
+		if bag_view and run.towers.has(selected_cell) and _loadout_key.is_empty():
 			_batch_footer()
 	_apply_layout()
 	# Containers recalculate their minimum after newly built content enters the
@@ -502,6 +526,10 @@ func refresh(preserve_focus: bool = true) -> void:
 		_focus_current.call_deferred()
 	elif current_panel == "tower" and run.towers.has(selected_cell):
 		_focus_id("slot:" + str(mini(4, run.towers[selected_cell].attachments.size())))
+	elif bag_view and not _loadout_key.is_empty():
+		_focus_id("plan:slot:" + _loadout_key)
+	elif bag_view and run.gear_presets.has("previous") and run.phase == "prep" and _selected_module_ids.is_empty() and _armed_id.is_empty() and not run.towers.values().any(func(tower): return not tower.attachments.is_empty()):
+		_focus_id("plan:open")
 	elif current_panel == "bag":
 		for candidate in _focusable_buttons():
 			if str(candidate.get_meta("focus_id", "")).begins_with("item:"):
@@ -626,12 +654,16 @@ func _tower_panel(content: VBoxContainer) -> void:
 	_stat(stats_row, "FIRE / SEC", "%.1f" % (1.0 / maxf(0.05, float(stats.get("interval", 1)))))
 	_stat(stats_row, "RANGE", "%.1f" % float(stats.get("range", 0)))
 	var attachments: Array = tower.get("attachments", [])
+	var zone := GearPlan.coverage(run, selected_cell, stats.range)
+	if run.phase != "solve": _coverage_strip(content, zone)
 	_section(content, "MODULE SOCKETS", "%d / 5 fitted" % attachments.size())
 	_socket_strip(content, selected_cell)
 	if attachments.size() == 5: _note(content, "Full. Select a fitted module to return it to Gear.")
 	elif not run.items.any(func(item): return item.type == "attachment"):
 		_note(content, "No spare modules. Open a chest or remove one from another tower.", GOLD)
-	else: _note(content, "Select +, then a module to fit it. Select a fitted module to remove it.")
+	else:
+		_quick_fit(content, selected_cell, zone)
+		_note(content, "Choose + for all modules. Select a fitted one to remove it.")
 	_section(content, "TARGET PRIORITY", "IN RANGE")
 	var priority: String = str(tower.get("target_priority","first"))
 	var target_row := HBoxContainer.new()
@@ -757,7 +789,7 @@ func _prune_selected_modules() -> void:
 		if not available.has(id): _selected_module_ids.erase(id)
 
 func has_selected_modules() -> bool:
-	return current_panel == "bag" and controller_picker_slot < 0 and not _selected_module_ids.is_empty()
+	return current_panel == "bag" and _loadout_key.is_empty() and controller_picker_slot < 0 and not _selected_module_ids.is_empty()
 
 func install_selected_modules() -> void:
 	if not has_selected_modules(): return
@@ -820,7 +852,7 @@ func _bag_panel(content: VBoxContainer) -> void:
 			content.add_child(_button("Cancel selection", func(): _armed_id = ""; item_armed.emit(""); refresh(), false, false, 32, "gear:cancel"))
 		else:
 			_note(content, "Select a tower first to fit several modules at once. You can also drag modules onto towers.")
-	_note(content, "Modules return to Gear on each new board. Choose a tower to equip them.")
+	if run.mode != "freeplay": _note(content, "Gear returns after each wave. Loadouts can refit your next board.")
 	for entries in [
 		[["all", "All"], ["attack", "Attack"], ["support", "Support"], ["items", "Boosts"]],
 		[["slow", "Slow"], ["range", "Range"], ["damage", "Damage"], ["speed", "Speed"]]
@@ -878,6 +910,162 @@ func _bag_panel(content: VBoxContainer) -> void:
 			buy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			seed_grid.add_child(buy)
 
+# A compact left-to-right distance strip, even when the route doubles back.
+func _coverage_strip(content: VBoxContainer, zone: Dictionary) -> void:
+	var lane := VBoxContainer.new()
+	lane.add_theme_constant_override("separation",4)
+	content.add_child(lane)
+	var strip := Control.new()
+	strip.name = "RouteCoverage"
+	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip.custom_minimum_size.y = 9
+	strip.draw.connect(func():
+		var w := strip.size.x
+		strip.draw_rect(Rect2(0,0,w,9),LINE)
+		for span: Vector2 in zone.bands:
+			strip.draw_rect(Rect2(w*span.x,0,w*(span.y-span.x),9),MINT)
+		for third in [1,2]:
+			strip.draw_rect(Rect2(third*w/3.0-1,0,2,9),PANEL)
+	)
+	lane.add_child(strip)
+	var labels := HBoxContainer.new()
+	lane.add_child(labels)
+	labels.add_child(_label("ENTRY",11,MUTED))
+	var reach := _label("%.1f tiles in range" % zone.tiles if zone.tiles > 0.001 else "Out of range",13,MINT if zone.tiles > 0.001 else GOLD)
+	reach.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	reach.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	labels.add_child(reach)
+	labels.add_child(_label("CORE",11,MUTED))
+
+func _quick_fit(content: VBoxContainer, cell: int, zone: Dictionary) -> void:
+	var choice := {}
+	var best := -INF
+	for item: Dictionary in run.items:
+		if item.type != "attachment": continue
+		var score := float(item.power)
+		if item.kind == "range":
+			var new_range := minf(4.75,float(run.tower_stats(cell).range) + .28 * float(item.power))
+			var extra := StrategyFeedback.route_in_range(run.route,run.cell_position(cell),new_range) - float(zone.tiles)
+			if extra <= .001: continue
+			score += extra + (10.0 if zone.tiles <= .001 else 0.0)
+		elif zone.tiles <= .001 and run.phase != "solve": continue
+		elif item.kind in [["frost","gravity"],["electric","blast","nova"],["power","rapid"]][zone.role]:
+			score += 0.4
+		if score > best:
+			choice = item
+			best = score
+	if choice.is_empty(): return
+	var item_id := str(choice.id)
+	var quick := _button("Fit " + Card.effect_name(choice) + "\n" + _effect_preview(choice,cell),func():
+		if selected_cell != cell or not run.towers.has(cell): return
+		if controller_workshop_cell >= 0 and not validate_controller_context(): return
+		_act("equip_item",[cell,item_id])
+		_focus_id("slot:%d" % run.towers[cell].attachments.size() if run.towers[cell].attachments.size() < 5 else "close")
+	,false,false,53,"gear:quick")
+	quick.tooltip_text = str(choice.name) + " · " + str(choice.rarity).capitalize() + "\n" + Loot.description(choice)
+	quick.add_theme_font_size_override("font_size",13)
+	_selection_style(quick,true)
+	content.add_child(quick)
+
+func remember_loadout() -> void:
+	var fitted := GearPlan.snapshot(run)
+	if fitted.is_empty(): run.gear_presets.erase("previous")
+	else: run.gear_presets["previous"] = fitted
+
+func _plan_button() -> Button:
+	if not _loadout_key.is_empty():
+		return _button("Back to gear",_hide_plan,false,false,35,"plan:close")
+	var button := _button("Loadouts",func(): _show_plan("previous" if run.gear_presets.has("previous") else "B" if run.gear_presets.has("B") and not run.gear_presets.has("A") else "A"),false,false,35,"plan:open")
+	button.tooltip_text = "Preview and reuse your saved module placements in this run."
+	_selection_style(button,run.gear_presets.has("previous"))
+	return button
+
+func _hide_plan() -> void:
+	_loadout_key = ""
+	_confirm_replace = false
+	_message = ""
+	refresh(false)
+	_focus_id("plan:open")
+
+func _show_plan(key: String, page: int = 0) -> void:
+	_loadout_key = key
+	_loadout_page = page
+	_confirm_replace = false
+	_message = ""
+	refresh(false)
+	if is_instance_valid(_scroll): _scroll.set_deferred("scroll_vertical",0)
+	_focus_id("plan:slot:" + key)
+
+func _write_plan(key: String) -> void:
+	if key != _loadout_key or key not in ["A","B"]: return
+	var fitted := GearPlan.snapshot(run)
+	if fitted.is_empty(): return
+	if run.gear_presets.has(key) and not _confirm_replace:
+		_confirm_replace = true
+		refresh(false)
+		_focus_id("plan:cancel")
+		return
+	run.gear_presets[key] = fitted
+	_confirm_replace = false
+	_message = "Saved %d tower%s in loadout %s." % [fitted.size(),"" if fitted.size() == 1 else "s",key]
+	changed.emit({"ok":true,"message":_message})
+	_focus_id("plan:slot:" + key)
+
+func _fit_plan(key: String, plan: Dictionary) -> void:
+	if key != _loadout_key: return
+	var result := GearPlan.install(run,key,plan)
+	_message = result.message
+	if result.ok:
+		_selected_module_ids.clear()
+		_armed_id = ""
+		item_armed.emit("")
+	changed.emit(result)
+	_focus_id("plan:close" if result.ok else "plan:slot:" + key)
+
+func _plan_panel(content: VBoxContainer) -> void:
+	var key := _loadout_key
+	var tabs := HBoxContainer.new()
+	content.add_child(tabs)
+	for id: String in ["previous","A","B"]:
+		if id == "previous" and not run.gear_presets.has(id): continue
+		var tab := _button("Previous" if id == "previous" else "Slot " + id, _show_plan.bind(id),false,false,40,"plan:slot:" + id)
+		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_selection_style(tab, id == key)
+		tabs.add_child(tab)
+	if _confirm_replace:
+		_note(content,"Replace loadout %s with the modules fitted on this board?" % key,GOLD)
+		content.add_child(_button("Keep saved loadout",_show_plan.bind(key),false,false,42,"plan:cancel"))
+		content.add_child(_button("Replace " + key,_write_plan.bind(key),false,false,42,"plan:replace"))
+		return
+	var plan := GearPlan.preview(run,key)
+	var count: int = plan.available
+	var can_equip: bool = run.phase in ["solve","prep","battle"] and count > 0
+	if can_equip:
+		_note(content,"Matches tower numbers first, then the same stretch of road. Fitted gear stays put.")
+		content.add_child(_button("Fit %d of %d modules" % [count,plan.total],_fit_plan.bind(key,plan),true,false,44,"plan:fit"))
+		var names := {}
+		for item: Dictionary in run.items: names[int(item.id)] = Card.effect_name(item)
+		var pages := ceili(plan.fits.size() / 3.0)
+		_loadout_page = clampi(_loadout_page,0,pages-1)
+		for fit: Dictionary in plan.fits.slice(3 * _loadout_page, 3 * _loadout_page + 3):
+			var number := str(fit.digit) if fit.digit == fit.source else "%d → %d" % [fit.source,fit.digit]
+			_section(content,"TOWER %s  ·  R%d C%d" % [number,fit.cell/9+1,fit.cell%9+1],"%s  %.1f tiles" % [GearPlan.ROLES[fit.role],fit.coverage])
+			_note(content,"  ·  ".join(fit.ids.map(func(id): return names[id])),FAMILY_COLORS[fit.digit])
+		# Keep a focusable control below every preview page. The final row
+		# is reachable by D-pad even for long lists in a short viewport.
+		if pages > 1:
+			content.add_child(_button("Next towers   ·   %d / %d" % [_loadout_page + 1,pages],_show_plan.bind(key,(_loadout_page + 1) % pages),false,false,38,"plan:more"))
+		elif key == "previous":
+			content.add_child(_button("Back to gear",_hide_plan,false,false,38,"plan:done"))
+	elif plan.total > 0:
+		_note(content,"%d modules saved. Refitting needs loose modules and compatible towers with free sockets." % plan.total)
+	else:
+		_note(content,"Save your fitted modules for this run. You can preview where they fit before applying.")
+	if key != "previous":
+		var fitted := GearPlan.snapshot(run)
+		content.add_child(_button("Save current board to " + key,_write_plan.bind(key),false,fitted.is_empty(),42,"plan:save"))
+		if fitted.is_empty(): _note(content,"Fit a module on a tower to save its setup.",GOLD)
+
 func _effect_preview(item: Dictionary, cell: int) -> String:
 	var stats: Dictionary = run.tower_stats(cell)
 	var power: float = float(item.get("power",1))
@@ -891,8 +1079,14 @@ func _effect_preview(item: Dictionary, cell: int) -> String:
 			var before: float = float(stats.attack_speed)
 			var after: float = before * (1.0 + .20 * (float(effects.get("rapid",0))+power)) / (1.0 + .20 * float(effects.get("rapid",0)))
 			return "Shots / sec: %.1f → %.1f" % [before,after]
-		"range": return "Range: %.2f → %.2f cells" % [float(stats.range),minf(4.75,float(stats.range)+.28*power)]
-	return "Uses one slot. Matching module effects add together."
+		"range":
+			var radius: float = float(stats.range)
+			var after := minf(4.75, radius + .28 * power)
+			if run.phase != "solve":
+				var center: Vector2 = run.cell_position(cell)
+				return "Route: %.1f → %.1f tiles" % [StrategyFeedback.route_in_range(run.route,center,radius), StrategyFeedback.route_in_range(run.route,center,after)]
+			return "Range: %.2f → %.2f cells" % [radius,after]
+	return Card._short_stat(item)
 
 
 func _camp_panel(content: VBoxContainer) -> void:
