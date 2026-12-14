@@ -15,7 +15,19 @@ const EFFECT_NAMES := {
 	"electric":"Chain", "power":"Power", "venom":"Venom", "gravity":"Pull", "nova":"Nova",
 	"overclock":"Overclock", "overcharge":"Overcharge", "freeze":"Slow field", "repair":"Repair"
 }
-const SWAP_COST := 10
+const BOOSTS := ["overclock", "overcharge", "freeze", "repair"]
+const SLOT_COST := 10
+const SLOT_LIMIT := 3
+const SLOT_SYMBOLS := ["credit","bloom","chest"]
+# Draw the prize once, then choose a matching line. The display and payout
+# use the same result, including the actual module roll and gross credits.
+const SLOT_TABLE: Array[Dictionary] = [
+	{"id":"mixed",   "percent":40,"credits":0, "fragments":2,"symbol":""},
+	{"id":"pair",    "percent":30,"credits":0, "fragments":0,"symbol":""},
+	{"id":"coins",   "percent":16,"credits":25,"fragments":0,"symbol":"credit"},
+	{"id":"bloom",   "percent":11,"credits":0, "fragments":0,"symbol":"bloom"},
+	{"id":"jackpot", "percent":3, "credits":25,"fragments":0,"symbol":"chest"},
+]
 
 static func rarity_index(rarity: String) -> int:
 	return maxi(0, RARITIES.find(rarity))
@@ -40,16 +52,14 @@ static func make_item(rng: RandomNumberGenerator, rarity: String, round_no: int,
 	if kind.is_empty():
 		var chance: float = 0.20 if tier == 0 else (0.15 if tier == 1 else 0.0)
 		if not attachment_only and rng.randf() < chance:
-			var consumables: Array[String] = ["overclock", "overcharge", "freeze", "repair"]
-			kind = consumables[rng.randi_range(0, 3)]
+			kind = BOOSTS[rng.randi_range(0, BOOSTS.size() - 1)]
 		else:
 			kind = ATTACHMENTS[rng.randi_range(0, ATTACHMENTS.size() - 1)]
 	var is_attachment: bool = ATTACHMENTS.has(kind)
 	var power: float = snappedf(MULTIPLIERS[tier] * rng.randf_range(0.90, 1.10) * (1.0 + 0.006 * (clampi(round_no, 1, 50) - 1)), 0.01) if is_attachment else 1.0
 	return fixed_item(item_id,kind,rarity,power)
 
-# Used by both chest drops and trades. Changing the effect never re-rolls a
-# module's quality or advances the generator used for combat and chest drops.
+# Both chest drops and the reels use the same equipment rules.
 static func fixed_item(item_id: int, kind: String, rarity: String, power: float) -> Dictionary:
 	var tier := rarity_index(rarity)
 	var is_attachment := ATTACHMENTS.has(kind)
@@ -79,15 +89,30 @@ static func description(item: Dictionary) -> String:
 		"repair": return "Restores up to 10 core health. Use at any point during a run."
 	return "Unknown equipment."
 
-# Pick from the same shuffled order for the whole wave. Opening a new chest
-# can change which copy is spare, but cannot be used to reroll the two offers.
-static func swap_offers(wave_seed: int, source: Dictionary, item_id: int) -> Array[Dictionary]:
-	var picker := RandomNumberGenerator.new()
-	picker.seed = wave_seed
-	var pool := ATTACHMENTS.duplicate()
-	var offers: Array[Dictionary] = []
-	while offers.size() < 2:
-		var kind: String = pool.pop_at(picker.randi_range(0,pool.size() - 1))
-		if kind != source.kind:
-			offers.append(fixed_item(item_id,kind,source.rarity,source.power))
-	return offers
+static func _slot_line(rng: RandomNumberGenerator, row: Dictionary) -> Array:
+	if row.symbol != "": return [row.symbol,row.symbol,row.symbol]
+	# Both orientations of the other symbols are equally likely. For a pair,
+	# choose an independent position for the odd symbol, including the middle.
+	var first := rng.randi_range(0,2)
+	var second := (first + rng.randi_range(1,2)) % 3
+	if row.id == "pair":
+		var reels := [SLOT_SYMBOLS[first],SLOT_SYMBOLS[first],SLOT_SYMBOLS[first]]
+		reels[rng.randi_range(0,2)] = SLOT_SYMBOLS[second]
+		return reels
+	return [SLOT_SYMBOLS[first],SLOT_SYMBOLS[second],SLOT_SYMBOLS[3-first-second]]
+
+static func roll_slots(rng: RandomNumberGenerator, round_no: int, item_id: int) -> Dictionary:
+	var ticket := rng.randi_range(1,100)
+	for row in SLOT_TABLE:
+		ticket -= int(row.percent)
+		if ticket > 0: continue
+		var reels := _slot_line(rng,row)
+		var item := {}
+		match row.id:
+			"pair":
+				var boost: String = BOOSTS[rng.randi_range(0,BOOSTS.size()-1)]
+				item = fixed_item(item_id,boost,"common",1.0)
+			"bloom","jackpot":
+				item = make_item(rng,"rare" if row.id == "bloom" else "legendary",round_no,item_id,"",true)
+		return {"id":row.id,"reels":reels,"cost":SLOT_COST,"credits":row.credits,"fragments":row.fragments,"item":item}
+	return {}

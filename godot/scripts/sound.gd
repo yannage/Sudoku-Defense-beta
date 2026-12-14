@@ -10,6 +10,21 @@ const SHOT_INTERVAL: float = 0.075
 const KILL_INTERVAL: float = 0.055
 const CLIPS: Array[String] = ["click", "plant", "illegal", "shot", "electric", "frost", "blast", "kill", "leak", "phase", "loot", "equip", "upgrade", "chest", "chest_rare", "victory", "error", "garden_loop"]
 
+const SLOT_GAINS := {"pull":-4.0, "tick":-12.0, "stop1":-5.0, "stop2":-4.5, "stop3":-4.0,
+	"mixed":-5.5, "pair":-5.5, "coins":-3.0, "bloom":-4.0, "jackpot":-3.0}
+# A ratchet, the lever spring winding up and three catches tuned to D, A, D.
+# The prize phrases answer them in the garden score's pentatonic scale.
+const SLOT_RATE := 16000
+const SLOT_PHRASES := {
+	# Each row gives the onset in 32nd notes at 120 BPM, MIDI note, then gain.
+	"mixed":[[0,76,0.16],[2,74,0.13]],
+	"pair":[[0,69,0.18],[2,74,0.18],[4,78,0.16]],
+	"coins":[[0,81,0.17],[1,86,0.14],[2,81,0.14],[3,86,0.13],[5,88,0.14],[7,93,0.12]],
+	"bloom":[[0,62,0.19],[1,66,0.14],[2,69,0.15],[4,74,0.17],[6,78,0.15],[8,81,0.14]],
+	"jackpot":[[0,62,0.22],[0,69,0.14],[1,74,0.16],[2,78,0.14],[3,81,0.14],[5,83,0.14],
+		[7,81,0.13],[9,62,0.18],[9,74,0.11],[9,78,0.10],[9,86,0.14],[11,93,0.08]]
+}
+
 var muted: bool = false
 var music_enabled: bool = true
 var master_volume: float = 0.85
@@ -34,7 +49,12 @@ var _last_warning := -100.0
 var _last_cast := -100.0
 var _last_leak := -100.0
 
+var _slot_phrase := ""
+var _slot_step := 0
+var _slot_elapsed := 0.0
+
 func _ready() -> void:
+	set_process(false)
 	setup()
 
 func setup() -> void:
@@ -86,12 +106,47 @@ func chest_reveal(tier: int) -> void:
 	_play("chest_rare" if tier >= 2 else "chest",-3.0,0.92 + 0.07*clampi(tier,0,4))
 	if tier == 4: _play("loot",-8.0,1.35)
 
+# Reel cues follow the animation. Each payout plays a single short phrase.
+func slot_cue(cue: String) -> void:
+	if not SLOT_GAINS.has(cue): return
+	if not _has_interaction: _begin_interaction()
+	if muted or _headless or master_volume * effects_volume <= 0.0: return
+	if cue == "pull": set_process(false)
+	if SLOT_PHRASES.has(cue):
+		# A single mallet sample pitched by the mixer keeps the first jackpot
+		# as responsive as a fragment. A new pull cuts off future notes.
+		if not _clips.has("slot_bell"): _clips.slot_bell = _slot_sample("bell")
+		_slot_phrase = cue
+		_slot_elapsed = 0.0
+		_slot_step = 0
+		set_process(true)
+		_process(0.0)
+		return
+	var key := "slot_" + cue
+	if not _clips.has(key): _clips[key] = _slot_sample(cue)
+	_play(key, SLOT_GAINS[cue], 1.0, cue != "tick")
+
+func _process(delta: float) -> void:
+	if _slot_phrase.is_empty(): return
+	var phrase: Array = SLOT_PHRASES[_slot_phrase]
+	_slot_elapsed += delta
+	while _slot_step < phrase.size():
+		var note: Array = phrase[_slot_step]
+		var age: float = _slot_elapsed - note[0]*0.0625
+		if age < 0: return
+		_slot_step += 1
+		if age > 0.08: continue # Avoid stacking missed notes after a frame hitch.
+		var pitch := pow(2.0,(note[1]-74)/12.0)
+		_play("slot_bell", SLOT_GAINS[_slot_phrase]+linear_to_db(note[2]), pitch)
+	set_process(false)
+
 func set_muted(value: bool) -> void:
 	muted = value
 	if not _initialized:
 		setup()
 	if _headless:
 		return
+	if muted: set_process(false)
 	for voice: AudioStreamPlayer in _voices:
 		if muted:
 			voice.stop()
@@ -114,6 +169,7 @@ func set_effects_volume(value: float) -> void:
 	_update_mix()
 
 func _update_mix() -> void:
+	if master_volume * effects_volume <= 0.0: set_process(false)
 	for voice: AudioStreamPlayer in _voices:
 		if master_volume * effects_volume <= 0.0:
 			voice.stop()
@@ -215,7 +271,7 @@ func play_event(event: Dictionary) -> void:
 		"upgrade":
 			_begin_interaction()
 			_play("upgrade", -4.0)
-		"equip", "unequip", "lucky_swap":
+		"equip", "unequip":
 			_begin_interaction()
 			_play("equip", -3.0)
 		"item_used", "itemUsed", "consumable":
@@ -253,6 +309,42 @@ func _play(clip_name: String, gain_db: float = -6.0, pitch: float = 1.0, importa
 	chosen.volume_db = gain_db + linear_to_db(master_volume * effects_volume)
 	chosen.pitch_scale = pitch
 	chosen.play()
+
+static func _slot_sample(cue: String) -> AudioStreamWAV:
+	var pull := cue == "pull"
+	var hz: float = {"stop1":293.66,"stop2":440.0,"stop3":587.33}.get(cue,0.0)
+	var length: float = {"tick":0.041,"pull":0.46,"bell":0.43}.get(cue,0.24)
+	var size := roundi(length*SLOT_RATE)
+	var pcm := PackedByteArray()
+	pcm.resize(size*2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 719
+	for i in size:
+		var t := float(i)/SLOT_RATE
+		var value := 0.0
+		if cue == "bell":
+			var p := TAU*587.33*t
+			value = (0.78*sin(p) + 0.25*sin(p*2.005) + 0.14*sin(p*3.98)*exp(-24*t))*exp(-11*t)
+		elif cue == "tick":
+			value = (0.14*rng.randf_range(-1.0,1.0) + 0.17*sin(TAU*1730*t) + 0.09*sin(TAU*810*t))*exp(-137*t)
+		else:
+			var noise := rng.randf_range(-1.0,1.0)
+			var age := t-0.051 if pull and t >= 0.051 else t
+			var p := TAU*(112.0*age + 1.6*(1.0-exp(-84*age)))
+			value = (0.31*sin(p)+0.13*sin(2.04*p))*exp(-32*age) + 0.26*noise*exp(-145*age)
+			if pull:
+				var wind := TAU*(84*t+230*t*t)
+				value += (0.06*sin(wind)+0.03*sin(wind*3)+0.046*noise)*sin(PI*t/0.46)
+			elif t >= 0.014:
+				var bell := TAU*hz*(t-0.014)
+				value += (0.20*sin(bell)+0.07*sin(2*bell))*exp(-14*(t-0.014))
+		value *= smoothstep(0.0,0.001,t)*smoothstep(0.0,0.01,length-t)
+		pcm.encode_s16(i*2,roundi(32767.0*clampf(value,-0.99,0.99)))
+	var sample := AudioStreamWAV.new()
+	sample.format = AudioStreamWAV.FORMAT_16_BITS
+	sample.mix_rate = SLOT_RATE
+	sample.data = pcm
+	return sample
 
 # A low wooden knock and rising plucked fifth for roots, a downward glass
 # sweep for a jump, short brittle overtones for shield shards and a four-note

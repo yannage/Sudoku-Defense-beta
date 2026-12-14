@@ -56,7 +56,7 @@ func tint(kind: String) -> Color:
 
 func effect(item: Dictionary) -> String:
 	# The full descriptions live in Loot. These single lines fit the tray,
-	# reveal and swap cards even with end-of-campaign Legendary rolls.
+	# reveal and slot prizes even with end-of-campaign Legendary rolls.
 	var power := float(item.get("power",1.0))
 	match str(item.get("kind","")):
 		"rapid": return "+%d%% fire rate" % roundi(20 * power)

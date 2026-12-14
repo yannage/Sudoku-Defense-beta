@@ -1,7 +1,8 @@
 extends SceneTree
-## Real pointer and touch input through the reward overlay, in virtual Deck points.
+## Real pointer, touch and keyboard input through the reward overlay, in virtual Deck points.
 const Paint = preload("res://scripts/reward_paint.gd")
 const Loot = preload("res://scripts/loot.gd")
+const Slots = preload("res://scripts/reward_slots.gd")
 var scene
 var checks := 0
 var failures := 0
@@ -47,6 +48,14 @@ func click(point: Vector2) -> void:
 	mouse(point,false)
 	await frames()
 
+func enter(down: bool, repeat := false) -> void:
+	var event := InputEventKey.new()
+	event.keycode = KEY_ENTER
+	event.pressed = down
+	event.echo = repeat
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
 func exercise() -> void:
 	root.size = Vector2i(1280,800)
 	root.content_scale_size = root.size
@@ -63,8 +72,6 @@ func exercise() -> void:
 	run.chests.clear()
 	for rarity in ["rare","common","common","epic","legendary"]:
 		run._add_chest(rarity)
-	for i in 5:
-		run.items.append(Loot.make_item(run.rng,"common",1,run._id(),"rapid"))
 	run.phase = "loot"
 	await frames(6)
 	var hub = scene.reward_hub
@@ -94,32 +101,68 @@ func exercise() -> void:
 		await click(hub.modules.ACTION.get_center())
 		check(not hub.modules.details and run.pinned_kind == kind,"Pin the selected effect without auto-installing")
 	await click(hub.TAB_RECTS[2].get_center())
-	check(hub.page == 2 and run.credits == 161,"Swap tab opens at no cost")
-	await click(hub.swap.PICKS[1].get_center())
-	check(hub.swap.selected == 1 and run.credits == 161,"Selecting a trade never spends credits")
-	var preview: Dictionary = run.lucky_swap_preview()
-	var expected: String = preview.offers[1].kind if preview.offers.size() == 2 else ""
-	touch(hub.SWAP_PRIMARY.get_center(),true)
+	check(hub.page == 2 and run.credits == 161 and run.slot_history.is_empty(),"Slots tab opens at no cost")
+	var spin: Vector2 = hub.SLOT_PRIMARY.get_center()
+	touch(spin,true)
 	await frames(2)
 	touch(Vector2(10,675),false)
 	await frames()
-	check(run.credits == 161,"Releasing away from the button cancels payment")
-	await tap(hub.SWAP_PRIMARY.get_center())
-	var receipt: Dictionary = run.lucky_swap_preview()
-	check(receipt.used and receipt.received.kind == expected and run.credits == 151,"One tap spends exactly ten credits on the selected offer")
-	check(run.items.size() == before+4 and run.board == board and run.phase == "loot","Actions cannot pass through to the previous board")
-	await click(hub.SWAP_SECONDARY.get_center())
-	check(hub.page == 0 and run.credits == 151,"The receipt leaves through Rewards without a second charge")
+	check(run.credits == 161 and run.slot_history.is_empty(),"Releasing away from Spin cancels payment")
+	await tap(spin)
+	check(run.slot_history.size() == 1 and hub.slots.busy(),"Touch starts exactly one paid spin")
+	check(hub.slots.visible_credits() == 161-Loot.SLOT_COST and hub.slots.visible_fragments() == 0,"The rolling display shows the payment without spoiling the prize")
+	await click(spin)
+	check(run.slot_history.size() == 1 and not hub.slots.busy(),"A second input during the spin finishes the reveal instead of buying another pull")
+	check(hub.slots.visible_credits() == run.credits and hub.slots.visible_fragments() == run.fragments,"The reveal immediately shows both final balances")
+	for i in range(1,Loot.SLOT_LIMIT):
+		await create_timer(0.30).timeout
+		await click(Slots.Cabinet.LEVER.get_center() if i == 1 else spin)
+		check(run.slot_history.size() == i+1,"The lever and the Spin button each buy exactly one pull")
+		hub._process(2.0)
+		check(not hub.slots.busy(),"Reels stop automatically without a second input")
+	var history: Array = run.slot_history.duplicate(true)
+	var balance := 161
+	var fragments := 0
+	var items := before+4
+	for receipt: Dictionary in history:
+		check(receipt.before == balance and receipt.cost == Loot.SLOT_COST,"Each receipt starts at the previous balance")
+		balance += int(receipt.credits)-Loot.SLOT_COST
+		fragments += int(receipt.fragments)
+		if not receipt.item.is_empty(): items += 1
+	await create_timer(0.30).timeout
+	await tap(spin)
+	check(run.slot_history == history and run.credits == balance and run.fragments == fragments and run.items.size() == items,"The exhausted button cannot buy or grant a fourth reward")
+	if not history.is_empty():
+		await tap(Slots.ticket(0).get_center())
+		check(hub.slots.current() == history.front() and hub.slots.visible_credits() == balance,"Reviewing the first receipt keeps the actual balance in the header")
+		await click(Slots.Cabinet.LEVER.get_center())
+		check(run.slot_history == history and run.credits == balance,"Inspecting older prizes cannot unlock the lever")
+	check(hub.page == 2 and run.board == board and run.phase == "loot","Actions cannot pass through to the previous board or advance the round")
+	await click(hub.SLOT_SECONDARY.get_center())
+	check(hub.page == 0 and run.credits == balance,"Leaving Slots through Rewards is free")
 	await tap(hub.PRIMARY.get_center())
 	check(run.round_no == 2 and run.phase == "solve" and run.chests.size() == 3,"Tapping Play continues with every unopened chest")
+	scene.reduced_motion = true
 	run.phase = "loot"
 	run.credits = 9
 	await frames()
 	hub = scene.reward_hub
 	await click(hub.TAB_RECTS[2].get_center())
-	check(hub.swap.preview.ok and hub.swap.footer().disabled, "An unaffordable swap still shows both choices with confirmation disabled")
-	await tap(hub.SWAP_PRIMARY.get_center())
-	check(run.phase == "loot" and not run.lucky_swap_preview().used and run.credits == 9,"Tapping the disabled button cannot spend or advance")
+	check(hub.page == 2 and not hub.slots.busy(),"A player short on credits can still look at Slots")
+	await tap(hub.SLOT_PRIMARY.get_center())
+	check(run.phase == "loot" and run.slot_history.is_empty() and run.credits == 9,"Tapping the unaffordable button cannot spend or advance")
+	await click(hub.SLOT_SECONDARY.get_center())
+	run.credits = 30
+	await tap(hub.TAB_RECTS[2].get_center())
+	enter(true)
+	check(hub.reduced_motion and not hub.slots.busy() and run.slot_history.size() == 1,"Reduced motion resolves the pull immediately")
+	enter(false)
+	enter(true)
+	check(run.slot_history.size() == 1,"A double press cannot spend twice during the reveal guard")
+	await create_timer(0.40).timeout
+	enter(true,true)
+	enter(false)
+	check(run.slot_history.size() == 1 and run.phase == "loot","Holding Enter through the reveal never buys a second spin")
 	scene.queue_free()
 	await frames()
 	print("REWARD_POINTER_%s %d checks / %d failures" % ["PASS" if failures == 0 else "FAIL",checks,failures])

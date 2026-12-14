@@ -8,7 +8,7 @@ var failures := 0
 var run
 var dock
 var armed_count := 0
-var swap_requests := 0
+var slot_requests := 0
 
 func _initialize() -> void:
 	call_deferred("exercise")
@@ -135,14 +135,14 @@ func exercise() -> void:
 	dock.navigate_focus(Vector2i.UP)
 	await frames()
 	check(focused_id() == "bag:reserves", "D-pad returns from footer to the last content row")
-	# Guaranteed upgrades precede the optional free preview.
+	# Guaranteed upgrades precede the optional slot machine.
 	run.phase = "loot"
 	run.credits = 1000
 	dock.open_panel("camp", cell)
 	await frames(6)
 	check(focused_id() == "passive:power", "Camp opens on run upgrades")
-	dock.lucky_swap_requested.connect(func(): swap_requests += 1)
-	check(run.credits == 1000 and swap_requests == 0, "Opening Camp preserves the balance")
+	dock.lucky_slots_requested.connect(func(): slot_requests += 1)
+	check(run.credits == 1000 and slot_requests == 0, "Opening Camp preserves the balance")
 	await capture("camp-upgrades")
 	var path: Array[String] = [focused_id()]
 	for i in range(3):
@@ -151,24 +151,24 @@ func exercise() -> void:
 		path.append(focused_id())
 		var focused: Control = root.gui_get_focus_owner()
 		check(dock._scroll.get_global_rect().grow(2).encloses(focused.get_global_rect()), "Navigating down scrolls focus into view")
-	check(path == ["passive:power", "passive:salvage", "passive:vitality", "camp:swap"], "Camp visits each row without jumping")
+	check(path == ["passive:power", "passive:salvage", "passive:vitality", "camp:slots"], "Camp visits each row without jumping")
 	for i in range(2, -1, -1):
 		dock.navigate_focus(Vector2i.UP)
 		await frames()
 		check(focused_id() == path[i], "Reversing camp navigation returns to adjacent row")
-	await press("camp:swap")
-	check(swap_requests == 1 and run.credits == 1000,"Opening the Lucky Swap preview is free")
+	await press("camp:slots")
+	check(slot_requests == 1 and run.credits == 1000,"Opening the Lucky Slots screen is free")
 	run.phase = "prep"
 	dock.open_panel("camp",cell)
 	await frames()
-	check(by_id("camp:swap").disabled, "Trading stays closed before the wave ends")
+	check(by_id("camp:slots").disabled, "Lucky Slots stays closed before the wave ends")
 	run.phase = "loot"
 	run.credits = 9
 	dock.open_panel("camp",cell)
 	await frames()
-	check(focused_id() == "camp:swap", "A free preview stays reachable when no upgrade is affordable")
-	await press("camp:swap")
-	check(swap_requests == 2 and run.credits == 9,"Low credits do not prevent previewing")
+	check(focused_id() == "camp:slots", "The slot screen stays reachable when no upgrade is affordable")
+	await press("camp:slots")
+	check(slot_requests == 2 and run.credits == 9,"Low credits do not prevent reaching the reels")
 	print("KAREN_DOCK_CHECKS=%d FAILURES=%d" % [checks, failures])
 	dock.queue_free()
 	await frames(2)

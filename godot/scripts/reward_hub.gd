@@ -3,10 +3,10 @@ extends Control
 ## opens gear on a tower that is about to be reset or spends a currency.
 const Paint = preload("res://scripts/reward_paint.gd")
 const Modules = preload("res://scripts/reward_modules.gd")
-const Swap = preload("res://scripts/reward_swap.gd")
+const Slots = preload("res://scripts/reward_slots.gd")
 const DESIGN := Vector2(1280,800)
 const CENTER := HORIZONTAL_ALIGNMENT_CENTER
-const TABS := ["Rewards","Modules","Lucky Swap"]
+const TABS := ["Rewards","Modules","Lucky Slots"]
 const TAB_RECTS := [Rect2(83,0,134,87),Rect2(217,0,134,87),Rect2(351,0,166,87)]
 const LB := Rect2(25,21,50,46)
 const RB := Rect2(523,21,50,46)
@@ -22,7 +22,7 @@ signal changed(result: Dictionary)
 signal tick
 var run
 var modules := Modules.new()
-var swap := Swap.new()
+var slots := Slots.new()
 var page := 0
 var rewards: Array = []
 var selected: Array = []
@@ -39,8 +39,7 @@ var _pressed := ""
 var _elapsed := 0.0
 var _hint := ""
 var _hint_time := 0.0
-var _revealed_swap := false
-var _new_copy: Dictionary = {}
+var _edited_batch := false
 
 func setup(model, trial: bool, initial: Array, tab: int) -> void:
 	run = model
@@ -58,6 +57,7 @@ func setup(model, trial: bool, initial: Array, tab: int) -> void:
 	_tab(tab)
 
 func _plan() -> void:
+	_edited_batch = false
 	selected = run.chest_open_plan().ids.duplicate()
 	_start = 0
 	focus_idx = -1
@@ -74,6 +74,12 @@ func _cost() -> int:
 		if chest.id in selected: cost += int(chest.cost)
 	return cost
 
+func _fresh_items() -> Array:
+	var result := rewards.duplicate()
+	for spin: Dictionary in run.slot_history:
+		if not spin.item.is_empty(): result.append(spin.item)
+	return result
+
 func _tab(index: int) -> void:
 	var previous := page
 	page = posmod(index,3)
@@ -82,13 +88,11 @@ func _tab(index: int) -> void:
 	focus_idx = -1
 	_hint_time = 0.0
 	if page == 1:
-		modules.refresh(run,rewards + [_new_copy] if not _new_copy.is_empty() else rewards)
+		modules.refresh(run,_fresh_items())
 		modules.activate("modules")
-		if previous == 2 and not _new_copy.is_empty(): modules.inspect(_new_copy.kind)
 	elif page == 2:
-		swap.setup(run)
-	_elapsed = 10.0 if reduced_motion or (page == 2 and _revealed_swap) or (page == 0 and previous != 0) else 0.0
-	if page == 2: _revealed_swap = true
+		slots.setup(run,reduced_motion)
+	_elapsed = 10.0 if reduced_motion or (page == 0 and previous != 0) else 0.0
 	queue_redraw()
 
 func _process(delta: float) -> void:
@@ -98,10 +102,9 @@ func _process(delta: float) -> void:
 	if _hint_time > 0.0:
 		_hint_time -= delta
 		if _hint_time <= 0.0: queue_redraw()
-	if page == 2 and swap.preview.ok and not swap.preview.used:
-		for beat in [0.30,0.42]:
-			if before < beat and _elapsed >= beat: tick.emit()
-	if before < 1.35:
+	if page == 2:
+		if slots.update(delta): queue_redraw()
+	elif before < 1.35:
 		queue_redraw()
 
 func _note(message: String) -> void:
@@ -142,8 +145,12 @@ func _card(index: int) -> void:
 		modules.inspect(kind)
 		return
 	var chest: Dictionary = run.chests[index]
-	if chest.id in selected: selected.erase(chest.id)
-	elif _cost()+int(chest.cost) <= run.fragments: selected.append(chest.id)
+	if chest.id in selected:
+		selected.erase(chest.id)
+		_edited_batch = true
+	elif _cost()+int(chest.cost) <= run.fragments:
+		selected.append(chest.id)
+		_edited_batch = true
 	elif int(chest.cost) > run.fragments:
 		_note("Collect %d more fragments for this chest." % (int(chest.cost)-int(run.fragments)))
 	else: _note("Deselect another chest to free up fragments.")
@@ -155,17 +162,17 @@ func _module_action(command: String) -> void:
 		else: _tab(0)
 	elif result.begins_with("pin:"):
 		if _commit(run.set_pinned_kind(result.trim_prefix("pin:"))):
-			modules.refresh(run,rewards + [_new_copy] if not _new_copy.is_empty() else rewards)
+			modules.refresh(run,_fresh_items())
 	elif result.begins_with("use:"):
 		if _commit(run.use_item(result.trim_prefix("use:"))):
-			modules.refresh(run,rewards + [_new_copy] if not _new_copy.is_empty() else rewards)
+			modules.refresh(run,_fresh_items())
 
 func navigate(dir: Vector2i) -> void:
 	if is_queued_for_deletion(): return
 	_set_hover("")
 	_hint_time = 0.0
 	if page == 1: modules.navigate(dir)
-	elif page == 2: swap.move(dir)
+	elif page == 2: slots.move(dir)
 	elif dir.y > 0: focus_idx = -1
 	elif _count() > 0:
 		if focus_idx < 0: focus_idx = _start
@@ -186,7 +193,11 @@ func act(command: String) -> void:
 	_pressed = ""
 	_set_hover("")
 	queue_redraw()
-	tick.emit()
+	if page == 2 and slots.busy():
+		slots.finish()
+		# No second payment or accidental advance when fast-forwarding.
+		if command not in ["b","lb","rb","tab0","tab1","options"]: return
+	if page != 2 or command not in ["a","lever","finish"]: tick.emit()
 	if in_round:
 		if command in ["options","play","y"]: play.emit()
 		elif command in ["lb","rb"]: _module_action("x")
@@ -203,16 +214,27 @@ func act(command: String) -> void:
 		else: _module_action(command)
 	elif page == 2:
 		match command:
-			"left","right": swap.choose(0 if command == "left" else 1)
 			"b": _tab(0)
-			"y","modules": _tab(1)
-			"a":
-				var footer := swap.footer()
-				if footer.play: play.emit()
-				elif footer.disabled: _note(footer.note)
-				elif _commit(swap.action()):
-					_new_copy = swap.preview.received.duplicate(true)
-					_elapsed = 10.0
+			"y": play.emit()
+			"x":
+				var prize := slots.current()
+				if prize.is_empty(): return
+				if not prize.item.is_empty():
+					_tab(1)
+					modules.inspect(prize.item.kind)
+				elif prize.fragments:
+					_tab(0)
+					if not run.chests.is_empty() and not rewards.is_empty():
+						rewards = []
+						_plan()
+			"a","lever":
+				if slots.disabled() or slots.locked(): return
+				var result := slots.spin()
+				if _commit(result) and result.fragments and rewards.is_empty() and not _edited_batch:
+					# A fragment prize can make a previously sealed chest affordable.
+					_plan()
+			_:
+				if command.begins_with("ticket:"): slots.see(int(command.trim_prefix("ticket:")))
 	else:
 		match command:
 			"a":
@@ -252,9 +274,12 @@ func _hit(point: Vector2) -> String:
 		if PRIMARY.has_point(pos): return "play"
 		return modules.hit(pos)
 	if page == 2:
-		if SWAP_SECONDARY.has_point(pos): return "b"
-		if SWAP_PRIMARY.has_point(pos) and not swap.footer().disabled: return "a"
-		return swap.hit(pos)
+		if SLOT_SECONDARY.has_point(pos): return "b"
+		if SLOT_PLAY.has_point(pos) and not slots.busy(): return "play"
+		if SLOT_PRIMARY.has_point(pos) and not slots.disabled():
+			return "finish" if slots.busy() else "a"
+		var id := slots.hit(pos)
+		return "finish" if id == "lever" and slots.busy() else id
 	if PRIMARY.has_point(pos): return "a" if page == 0 and focus_idx >= 0 else "play"
 	if SECONDARY.has_point(pos):
 		if _show_batch(): return "x" if not rewards.is_empty() or not selected.is_empty() else ""
@@ -268,7 +293,7 @@ func _hit(point: Vector2) -> String:
 func _set_hover(id: String) -> void:
 	if _hover == id: return
 	_hover = id
-	swap.hover = id if page == 2 else ""
+	slots.hover = id if page == 2 else ""
 	modules.hover = id if page == 1 else ""
 	mouse_default_cursor_shape = CURSOR_ARROW if id.is_empty() else CURSOR_POINTING_HAND
 	queue_redraw()
@@ -306,7 +331,7 @@ func _draw() -> void:
 		if run.wild_tier() > 0: data.subtitle = "%d damage  ·  %s" % [run.wave_damage,run.wild_rating()]
 		_paint.rewards(data)
 	elif page == 1: modules.draw(_paint)
-	else: swap.draw(_paint,_elapsed)
+	else: slots.draw(_paint,hints)
 	_footer()
 	draw_set_transform(Vector2.ZERO,0,Vector2.ONE)
 
@@ -315,8 +340,8 @@ func _header() -> void:
 	draw_rect(Rect2(0,0,1280,88),Color("0a1823"))
 	draw_rect(Rect2(0,86,1280,2),Color("283c4d"))
 	_stat(781,"vitality","CORE","%d/%d" % [run.health,run.max_health])
-	_stat(941,"credit","CREDITS",str(run.credits))
-	_stat(1093,"fragment","FRAGMENTS",str(run.fragments))
+	_stat(941,"credit","CREDITS",str(slots.visible_credits() if page == 2 else run.credits))
+	_stat(1093,"fragment","FRAGMENTS",str(slots.visible_fragments() if page == 2 else run.fragments))
 	if in_round:
 		p.text(Rect2(52,0,600,88),"Inventory    /    "+str(run.phase).capitalize(),24,Paint.MINT)
 		return
@@ -358,8 +383,9 @@ func _button(rect: Rect2, id: String, key: String, title: String, fill := Color(
 func _show_batch() -> bool:
 	return not run.chests.is_empty() and run.chest_open_plan().count > 0
 
-const SWAP_PRIMARY := Rect2(914,711,323,64)
-const SWAP_SECONDARY := Rect2(646,711,251,64)
+const SLOT_PRIMARY := Rect2(962,711,275,64)
+const SLOT_SECONDARY := Rect2(498,711,196,64)
+const SLOT_PLAY := Rect2(711,711,234,64)
 
 func _footer() -> void:
 	draw_rect(Rect2(0,688,1280,112),Color("0a1b27"))
@@ -396,12 +422,13 @@ func _footer() -> void:
 			_button(SECONDARY,"b","B","Back" if modules.details else "Fitting" if in_round else "Rewards")
 			_button(PRIMARY,"play","Y",next,Paint.MINT)
 		2:
-			var info := swap.footer()
+			var info := slots.footer()
 			caption = info.caption
 			note = info.note
-			_button(SWAP_SECONDARY,"b","B",info.secondary)
-			_button(SWAP_PRIMARY,"a","A",next if info.play else info.primary,Paint.MINT if info.play else Paint.GOLD,"" if info.play else "credit",info.disabled)
-	var w := 568 if page == 2 else 620
+			_button(SLOT_SECONDARY,"b","B","Rewards")
+			_button(SLOT_PLAY,"play","Y",next,Paint.MINT if slots.disabled() else Color("18313e"),"",slots.busy())
+			_button(SLOT_PRIMARY,"finish" if slots.busy() else "a","A",info.primary,Paint.GOLD,"" if slots.busy() or slots.disabled() else "credit",slots.disabled())
+	var w := 423 if page == 2 else 620
 	_paint.text(Rect2(49,706,w,36),caption,21)
 	if save_warning: note = "Progress not saved. Open the menu to retry."
 	elif _hint_time > 0.0: note = _hint

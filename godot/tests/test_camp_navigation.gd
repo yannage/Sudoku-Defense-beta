@@ -1,8 +1,8 @@
 extends SceneTree
-## Camp upgrades and the free Lucky Swap handoff use the real dock and economy.
+## Camp upgrades and the free Lucky Slots handoff use the real dock and economy.
 const Run = preload("res://scripts/run.gd")
 const Dock = preload("res://scripts/dock.gd")
-var swap_requests := 0
+var slot_requests := 0
 var checks := 0
 var failures := 0
 var run
@@ -86,17 +86,17 @@ func exercise() -> void:
 	dock.set_layout(Vector2(root.size),false,600.0)
 	dock.set_controller_mode(true)
 	dock.changed.connect(func(_result): dock.refresh())
-	dock.lucky_swap_requested.connect(func(): swap_requests += 1)
+	dock.lucky_slots_requested.connect(func(): slot_requests += 1)
 	dock.open_panel("camp")
 	await frames()
 	fits("Camp")
-	check(focus_id() == "passive:power" and swap_requests == 0,"Run upgrades come first")
-	check(text_contains("Lucky Swap") and text_contains("10 credits"),"Camp advertises the price before opening the free preview")
+	check(focus_id() == "passive:power" and slot_requests == 0,"Run upgrades come first")
+	check(text_contains("Lucky Slots") and text_contains("10 credits per spin") and text_contains("3 spins left"),"Camp advertises the price before opening the reels")
 	await activate("passive:power",true)
 	check(run.credits == 440 and run.passives.power == 1 and run.fragments == 200,"Pointer buys exactly one run upgrade")
 	var before: Dictionary = run.save_data()
-	await activate("camp:swap",true)
-	check(swap_requests == 1 and run.save_data() == before,"Opening the preview by pointer never mutates the run")
+	await activate("camp:slots",true)
+	check(slot_requests == 1 and run.save_data() == before,"Opening the slot screen by pointer never mutates the run")
 	dock.set_reduced_motion(true)
 	run.passives = {"power":10,"salvage":10,"vitality":10}
 	run.credits = 7000
@@ -110,17 +110,18 @@ func exercise() -> void:
 		dock.open_panel("camp")
 		await frames()
 		fits("Locked Camp")
-		for id in ["passive:power","passive:salvage","passive:vitality","camp:swap"]:
+		for id in ["passive:power","passive:salvage","passive:vitality","camp:slots"]:
 			check(by_id(id) != null and by_id(id).disabled,id + " is unavailable before the wave ends")
-		check(run.credits == 100 and swap_requests == 1,"Opening Camp during "+phase+" cannot spend or trade")
+		check(run.credits == 100 and slot_requests == 1,"Opening Camp during "+phase+" cannot spend or spin")
 	run.phase = "loot"
 	run.credits = 9
 	dock.open_panel("camp")
 	await frames()
 	fits("Low credits")
-	check(focus_id() == "camp:swap","When no upgrades are affordable, the free preview remains reachable")
-	await activate("camp:swap")
-	check(swap_requests == 2 and run.credits == 9,"Previewing with insufficient credits never charges")
+	check(text_contains("Need 1 more"),"The extra credit needed appears before viewing the reels")
+	check(focus_id() == "camp:slots","When no upgrades are affordable, the reels remain reachable")
+	await activate("camp:slots")
+	check(slot_requests == 2 and run.credits == 9,"Opening slots with insufficient credits never charges")
 	run.credits = 500
 	root.size = Vector2i(600,1066)
 	root.content_scale_size = root.size
@@ -128,8 +129,17 @@ func exercise() -> void:
 	dock.open_panel("camp")
 	await frames()
 	fits("Portrait",false)
-	await activate("camp:swap")
-	check(swap_requests == 3 and run.credits == 500,"Portrait Camp offers the same free preview")
+	await activate("camp:slots")
+	check(slot_requests == 3 and run.credits == 500,"Portrait Camp offers the same slot screen")
+	for remaining in ["2 spins left","1 spin left","All spins used"]:
+		check(run.spin_slots().ok,"Camp can be revisited after each spin")
+		dock.open_panel("camp")
+		await frames()
+		check(text_contains(remaining),"Camp tracks the remaining spins for this win")
+	fits("Spin history",false)
+	before = run.save_data()
+	await activate("camp:slots")
+	check(slot_requests == 4 and run.save_data() == before,"After the final spin, viewing the reels is still free")
 	dock.close_panel()
 	check(not dock.is_open(),"Closing Camp returns to the board")
 	dock.queue_free()

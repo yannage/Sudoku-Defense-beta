@@ -101,8 +101,8 @@ var wild_medals := 0
 var wild_best := 0
 var gear_presets: Dictionary = {}
 var pinned_kind := ""
-var _swap_wave_id := 0
-var _swap_receipt: Dictionary = {}
+var _slot_wave_id := 0
+var slot_history: Array[Dictionary] = []
 # All three formations use nine cells and share a single charge. Keep the
 # existing 0..8 save index for the selected box, row or column.
 enum BloomShape { BOX, ROW, COLUMN }
@@ -331,8 +331,8 @@ func _id() -> int:
 	return result
 
 func _new_board() -> void:
-	_swap_wave_id = 0
-	_swap_receipt = {}
+	_slot_wave_id = 0
+	slot_history.clear()
 	overgrowth = false
 	bloom_shape = BloomShape.BOX
 	bloom_box = -1
@@ -874,79 +874,73 @@ func buy_passive(kind: String) -> Dictionary:
 	_emit("upgrade", {"text":"%s %d" % [kind.to_upper(),int(passives[kind])],"color":Color("ffe188")})
 	return _ok("%s upgraded for this run." % kind.capitalize(),{"cost":cost})
 
-func _swap_spare() -> Dictionary:
-	# Count every owned copy, but trade only a loose one. IDs reserved by
-	# either saved kit or the previous-board plan remain available to those kits.
-	var reserved := {}
-	for preset in gear_presets.values():
-		if not preset is Array: continue
-		for group in preset:
-			if not group is Dictionary or not group.get("ids") is Array: continue
-			for id in group.ids:
-				if _whole_id(id): reserved[int(id)] = true
-	var owned := {}
-	for tower: Dictionary in towers.values():
-		for item: Dictionary in tower.attachments:
-			owned[item.kind] = int(owned.get(item.kind,0)) + 1
-			reserved[int(item.id)] = true
-	for item in items:
-		if item.type == "attachment": owned[item.kind] = int(owned.get(item.kind,0)) + 1
-	# Prefer the most abundant effect, then the weakest roll and lowest ID.
-	var spare := {}
-	var most := 1
-	for item in items:
-		if item.type != "attachment" or reserved.has(int(item.id)): continue
-		var count: int = owned[item.kind]
-		if count < 2 or count < most: continue
-		if count == most and (item.power > spare.power or (item.power == spare.power and item.id > spare.id)): continue
-		spare = item
-		most = count
-	return spare.duplicate()
+func spin_slots() -> Dictionary:
+	if phase != "loot": return _fail("Spin after clearing a wave.")
+	if slot_history.size() >= Loot.SLOT_LIMIT: return _fail("All spins used. Clear another wave for more.")
+	if credits < Loot.SLOT_COST: return _fail("A spin costs %d credits." % Loot.SLOT_COST)
+	# The victory chest ID distinguishes same-board rematches. Drawing from a
+	# separate stream keeps the next spin independent of chest and combat RNG.
+	var roller := RandomNumberGenerator.new()
+	roller.seed = hash("slots/%d/%d/%d/%d" % [seed_value,round_no,_slot_wave_id,slot_history.size()])
+	var receipt := Loot.roll_slots(roller,round_no,_next_id)
+	if receipt.is_empty(): return _fail("Unable to spin.")
+	receipt.before = credits
+	credits += int(receipt.credits) - Loot.SLOT_COST
+	receipt.after = credits
+	fragments += int(receipt.fragments)
+	if not receipt.item.is_empty():
+		_next_id += 1
+		items.append(receipt.item.duplicate())
+	# Settle and save immediately. Only the cabinet cues the reveal, so an
+	# interrupted animation never loses (or duplicates) an earned prize.
+	slot_history.append(receipt)
+	return _ok("Spin complete.",receipt.duplicate(true))
 
-func lucky_swap_preview() -> Dictionary:
-	var preview := {"ok":false,"message":"","used":not _swap_receipt.is_empty(),"cost":Loot.SWAP_COST,"source":{},"offers":[],"received":{}}
-	if phase != "loot":
-		preview.message = "Swap a spare module after a wave."
-		return preview
-	# The guaranteed victory chest gives even a same-board rematch a new
-	# identity. Neither checking the offers nor trading touches the run RNG.
-	var wave_seed := hash("%d/%d/%d" % [seed_value,round_no,_swap_wave_id])
-	if preview.used:
-		var spent := _swap_receipt
-		preview.source = Loot.fixed_item(spent.source_id,spent.source,spent.rarity,spent.power)
-		preview.offers = Loot.swap_offers(wave_seed,preview.source,spent.received_id)
-		preview.received = Loot.fixed_item(spent.received_id,spent.target,spent.rarity,spent.power)
-		preview.message = "Swap used. New offers after the next wave."
-		return preview
-	preview.source = _swap_spare()
-	if preview.source.is_empty():
-		preview.message = "Find a duplicate outside your towers and saved loadouts."
-		return preview
-	preview.offers = Loot.swap_offers(wave_seed,preview.source,_next_id)
-	preview.ok = true
-	return preview
-
-func lucky_swap(source_id: int, target_kind: String) -> Dictionary:
-	# Re-evaluate ownership, the offers and the price at confirmation. A stale
-	# screen, an invalid choice or a second tap must never consume anything.
-	var preview := lucky_swap_preview()
-	if not preview.ok: return _fail(preview.message)
-	var source: Dictionary = preview.source
-	if source_id != int(source.id): return _fail("Your spare changed. Review the offers again.")
-	if credits < Loot.SWAP_COST: return _fail("A swap costs %d credits." % Loot.SWAP_COST)
-	for offer: Dictionary in preview.offers:
-		if offer.kind != target_kind: continue
-		var index := _item_index(source_id)
-		if index < 0 or items[index] != source: return _fail("Your spare changed. Review the offers again.")
-		credits -= Loot.SWAP_COST
-		offer.id = _id()
-		items[index] = offer
-		_swap_receipt = {"source_id":source_id,"source":source.kind,"received_id":offer.id,
-			"target":target_kind,"rarity":offer.rarity,"power":offer.power}
-		var message := "%s swapped for %s." % [Loot.EFFECT_NAMES[source.kind],Loot.EFFECT_NAMES[target_kind]]
-		_emit("lucky_swap", {"kind":target_kind,"text":message,"color":Color(str(offer.color))})
-		return _ok(message,{"source":source,"item":offer.duplicate(),"cost":Loot.SWAP_COST})
-	return _fail("Choose one of the two offers.")
+static func _valid_slot_history(state: Dictionary) -> bool:
+	if not state.has("slot_history"): return true
+	var history: Variant = state.slot_history
+	if state.phase != "loot" or not history is Array or history.size() > Loot.SLOT_LIMIT: return false
+	var last_id := 0
+	for receipt: Variant in history:
+		if not receipt is Dictionary or not receipt.get("id") is String: return false
+		for key in ["cost","credits","fragments","after"]:
+			if typeof(receipt.get(key)) not in [TYPE_INT,TYPE_FLOAT]: return false
+		var rule := {}
+		for row in Loot.SLOT_TABLE:
+			if row.id == receipt.id: rule = row
+		if rule.is_empty() or receipt.get("cost") != Loot.SLOT_COST: return false
+		if receipt.get("credits") != rule.credits or receipt.get("fragments") != rule.fragments: return false
+		if not _whole_id(receipt.get("before")) or receipt.before < receipt.cost: return false
+		if receipt.get("after") != receipt.before - receipt.cost + receipt.credits: return false
+		if not receipt.get("reels") is Array or receipt.reels.size() != 3: return false
+		var symbols := {}
+		for symbol: Variant in receipt.reels:
+			if not symbol is String or symbol not in Loot.SLOT_SYMBOLS: return false
+			symbols[symbol] = true
+		if rule.id == "mixed":
+			if symbols.size() != 3: return false
+		elif rule.id == "pair":
+			if symbols.size() != 2: return false
+		elif symbols.size() != 1 or not symbols.has(rule.symbol): return false
+		# Store a snapshot, not an ownership reference. A repair boost may
+		# already have been consumed, or a module fitted, before saving.
+		var item: Variant = receipt.get("item")
+		if not item is Dictionary: return false
+		if rule.id in ["mixed","coins"]:
+			if not item.is_empty(): return false
+			continue
+		if not _whole_id(item.get("id")) or item.id <= last_id or item.id >= state.next_id: return false
+		last_id = int(item.id)
+		for key in ["type","kind","rarity","name","description","color"]:
+			if not item.get(key) is String or item[key].is_empty(): return false
+		if not Color.html_is_valid(item.color): return false
+		if typeof(item.get("power")) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(item.power) or item.power <= 0: return false
+		if rule.id == "pair":
+			if item.kind not in Loot.BOOSTS or item.get("rarity") != "common" or item.get("power") != 1.0: return false
+		else:
+			if item.kind not in Loot.ATTACHMENTS or item.get("rarity") != ("rare" if rule.id == "bloom" else "legendary"): return false
+		if item.type != ("consumable" if rule.id == "pair" else "attachment"): return false
+	return true
 
 func _build_route() -> void:
 	route = route_for_moves(recent_moves)
@@ -1650,8 +1644,8 @@ func _finish_wave() -> void:
 	credits += last_wave_bonus
 	score += roundi(500.0+health*10.0)
 	health = minf(max_health,health+3.0)
-	_swap_wave_id = int(_add_chest(Loot.roll_rarity(rng,_luck())).id)
-	_swap_receipt = {}
+	_slot_wave_id = int(_add_chest(Loot.roll_rarity(rng,_luck())).id)
+	slot_history.clear()
 	phase = "won" if round_no >= max_rounds else "loot"
 	if overgrowth:
 		wild_medals = mini(50,wild_medals+1)
@@ -1675,8 +1669,8 @@ func save_data() -> Dictionary:
 	}
 	state.gear_presets = gear_presets.duplicate(true)
 	state.pinned_kind = pinned_kind
-	if _swap_wave_id: state.swap_wave_id = _swap_wave_id
-	if not _swap_receipt.is_empty(): state.swap_receipt = _swap_receipt.duplicate()
+	if _slot_wave_id: state.slot_wave_id = _slot_wave_id
+	if not slot_history.is_empty(): state.slot_history = slot_history.duplicate(true)
 	if modern:
 		state.wild = {"rush":overgrowth,"medals":wild_medals,"best":wild_best}
 	state.wave_damage = wave_damage
@@ -1795,6 +1789,10 @@ func load_data(data: Dictionary) -> bool:
 		if wild[key] < 0 or wild[key] > (3 if key == "best" else 50) or float(wild[key]) != floorf(wild[key]): return false
 	var pin: Variant = state.get("pinned_kind","")
 	if not pin is String or (not pin.is_empty() and pin not in Loot.ATTACHMENTS): return false
+	if state.has("slot_wave_id") and not _whole_id(state.slot_wave_id): return false
+	if not _valid_slot_history(state): return false
+	# 0.5.2 trades were already settled. Accept their saves without applying
+	# the trade again or treating the old purchase as a slot result.
 	if state.has("swap_wave_id") and not _whole_id(state.swap_wave_id): return false
 	if state.has("swap_receipt"):
 		var spent: Variant = state.swap_receipt
@@ -1807,8 +1805,11 @@ func load_data(data: Dictionary) -> bool:
 		if typeof(spent.get("power")) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(spent.power) or spent.power <= 0: return false
 	# Everything below is assignment from a validated own-format save.
 	pinned_kind = pin
-	_swap_wave_id = int(state.get("swap_wave_id",0))
-	_swap_receipt = state.get("swap_receipt",{}).duplicate()
+	_slot_wave_id = int(state.get("slot_wave_id",state.get("swap_wave_id",0)))
+	slot_history.assign(state.get("slot_history",[]).duplicate(true))
+	for receipt in slot_history:
+		for key in ["cost","credits","fragments","before","after"]: receipt[key] = int(receipt[key])
+		if not receipt.item.is_empty(): receipt.item.id = int(receipt.item.id)
 
 	overgrowth = wild.rush
 	wild_medals = int(wild.medals)

@@ -35,11 +35,35 @@ func _draw() -> void:
 			for x in [13,27]:
 				_voxel(Vector2(x,10),6.5,3,5,Color("f98b99"))
 			_voxel(Vector2(11,8),2.4,1.2,2,Color("ffd0cc"))
-		"swap":
-			for i in 2:
-				var tone := Color("85f5ca") if i == 0 else Color("ffbb72")
-				var y := 11 + i*13
-				for x in [11,17,23,29]:
-					_voxel(Vector2(x,y),4,2.8,4,tone)
-				for step in [-1,1]:
-					_voxel(Vector2(24 if i == 0 else 16,y+step*4),4,2.8,4,tone)
+		"slots":
+			_slot_cabinet()
+
+# A shallow three-quarter angle keeps the handle clear of all three reels.
+func _slot_cabinet() -> void:
+	_block(Rect2(4,10,25,22),Color("218a81"))
+	_block(Rect2(3,8,27,4),Color("ffb755"))
+	_block(Rect2(8,5,17,3),Color("2bb59e"))
+	for x in [7,13,19,25]:
+		draw_rect(Rect2(x,9,2,2),Color("fff8bf"))
+	draw_rect(Rect2(6,13,21,12),Color("10273a"))
+	for i in 3:
+		var x := 7+7*i
+		draw_rect(Rect2(x,14,5,10),Color("dfb971"))
+		draw_rect(Rect2(x,15,5,8),Color("fff5d3"))
+		_voxel(Vector2(x+2.5,18),2,1.3,2,Color("f66b76"))
+	_block(Rect2(2,29,27,5),Color("ef9f48"))
+	draw_rect(Rect2(8,30,15,3),Color("583f39"))
+	draw_rect(Rect2(10,32,11,1),Color("ffcc6e"))
+	_block(Rect2(31,22,5,4),Color("b68046"))
+	draw_rect(Rect2(34,12,2,11),Color("ffd681"))
+	_voxel(Vector2(35,9),4,2,5,Color("ff676f"))
+	_voxel(Vector2(34,8),1.6,0.9,1,Color("ffc9aa"))
+
+func _block(face: Rect2, tint: Color) -> void:
+	var offset := Vector2(4,-3)
+	var a := face.position
+	var b := Vector2(face.end.x,a.y)
+	var c := face.end
+	_poly([a,a+offset,b+offset,b],tint.lightened(0.35))
+	_poly([b,b+offset,c+offset,c],tint.darkened(0.42))
+	draw_rect(face,tint)

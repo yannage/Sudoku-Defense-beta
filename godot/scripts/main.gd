@@ -385,7 +385,7 @@ func _build_ui() -> void:
 	positioned(loot_button,Rect2(1092,149,164,46))
 	_add_quick_icon(loot_button,"chest")
 	var camp: Button = hud("camp", button("Camp",func(): _toggle_dock("camp")))
-	camp.tooltip_text = "Spend credits on upgrades or preview a Lucky Swap after the wave."
+	camp.tooltip_text = "Spend credits on upgrades or visit Lucky Slots after the wave."
 	positioned(camp,Rect2(1092,204,164,46))
 	_add_quick_icon(camp,"camp")
 	var camera_button: Button = hud("camera",button("Camera",_toggle_camera_mode))
@@ -464,7 +464,7 @@ func _build_ui() -> void:
 	dock.set_reduced_motion(reduced_motion)
 	dock.changed.connect(_action)
 	dock.grid_requested.connect(_show_module_grid)
-	dock.lucky_swap_requested.connect(_show_rewards.bind(2))
+	dock.lucky_slots_requested.connect(_show_rewards.bind(2))
 	dock.tray.cycle.connect(_cycle_tower)
 	dock.tray.visibility_changed.connect(_sync_dock_layout,CONNECT_DEFERRED)
 	dock.tray.choose.connect(func(cell: int): _select(cell,false,false))
@@ -2578,7 +2578,7 @@ func _help() -> void:
 		"01  SOLVE  ·  Each row, column and 3×3 box uses 1–9 once. Tap an empty square, then tap its number or press 1–9 on the number row or numpad (Num Lock on). Choose Prepare defense when ready. Timed runs also advance when the clock expires, and a wrong answer costs up to 5 seconds. Untimed runs give you as long as you want.",
 		"02  PREPARE  ·  Choose a tower. Spend credits to raise its damage for this board, or upgrade its number for the whole run. Pick + to fit a module for free. Choose a filled socket to swap or remove it.",
 		"03  DEFEND  ·  Your recent answers shape the route before battle. During the wave, use reserve seeds to add towers. Wrong numbers are allowed, but add corruption: later enemies have more health, and those towers disappear after the wave.",
-		"04  REWARDS  ·  X opens selected chests with fragments. Y shows modules. Pin one for Quick Tray. Boosts work once. Camp sells run upgrades. Lucky Swap trades a spare for 10 credits, once per wave."
+		"04  REWARDS  ·  X opens selected chests with fragments. Y shows modules. Pin one for Quick Tray. Boosts work once. Camp sells run upgrades. Lucky Slots gives a prize on every spin. Spend 10 credits per spin, up to three times after a wave."
 	]:
 		var l := label(text,17,WHITE)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2693,7 +2693,16 @@ func _mount_rewards(tab: int, in_round: bool) -> void:
 		reward_hub.options.connect(_reward_options)
 	reward_hub.changed.connect(_reward_changed)
 	reward_hub.tick.connect(sound.click)
+	reward_hub.slots.cue.connect(_slot_feedback)
 	_refresh()
+
+func _slot_feedback(cue: String) -> void:
+	sound.slot_cue(cue)
+	if reduced_motion or not controller_used or controller.active_device not in Input.get_connected_joypads(): return
+	# Brief mechanical taps. Keep the audio and the visual landing independent.
+	var strength: float = {"pull":0.24,"stop1":0.16,"stop2":0.22,"stop3":0.32,"jackpot":0.42}.get(cue,0.0)
+	if strength > 0.0:
+		Input.start_joy_vibration(controller.active_device,strength,strength*0.5,0.14 if cue == "jackpot" else 0.045)
 
 func _show_next_round(reward: String = "", return_to_adjust: bool = false) -> void:
 	if return_to_adjust: _round_options(reward,true)

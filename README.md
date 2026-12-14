@@ -1,8 +1,8 @@
 # Sudoku Defense
 
-## Private demo development · 0.5.2
+## Private demo development · 0.5.3
 
-Work from `dev/bloom-siege-044` and the Godot project. See the [Rewards playtest guide](docs/REWARDS_PRIVATE_052.md) for controls, verification and the private demo target. Check Steamworks for current branch assignments.
+Work from `dev/bloom-siege-044` and the Godot project. See the [Lucky Slots playtest guide](docs/LUCKY_SLOTS_PRIVATE_053.md) for controls, verification and the private demo target. Check Steamworks for current branch assignments.
 
 ## Historical development and Steam status — 2026-11-09
 

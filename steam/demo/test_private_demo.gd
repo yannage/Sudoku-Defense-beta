@@ -257,31 +257,44 @@ func test_rematch(prepared_board: Array) -> void:
 	await press(JOY_BUTTON_A)
 	check(scene.run.credits == credits-price and scene.run.passives.power == 1,"Upgrade uses the listed price")
 	for i in 5:
-		if focused_id() == "camp:swap": break
+		if focused_id() == "camp:slots": break
 		await press(JOY_BUTTON_DPAD_DOWN)
-	check(focused_id() == "camp:swap","D-pad reaches Lucky Swap")
+	check(focused_id() == "camp:slots","D-pad reaches Lucky Slots")
 	await press(JOY_BUTTON_A)
-	check(scene._rewards_active() and scene.reward_hub.page == 2 and scene.run.credits == credits-price,"Preview from Camp is free")
+	check(scene._rewards_active() and scene.reward_hub.page == 2 and scene.run.credits == credits-price,"Opening Slots from Camp is free")
 	if not scene._rewards_active(): return
-	var offers: Dictionary = scene.run.lucky_swap_preview()
-	check(offers.ok and offers.offers.size() == 2,"Two choices for one spare")
-	if not offers.ok: return
 	await press(JOY_BUTTON_B)
-	check(scene.run.credits == credits-price and scene.reward_hub.page == 0,"Decline costs nothing")
+	check(scene.run.credits == credits-price and scene.run.slot_history.is_empty() and scene.reward_hub.page == 0,"Leaving Slots without spinning costs nothing")
 	await press(JOY_BUTTON_LEFT_SHOULDER)
-	check(scene.run.lucky_swap_preview() == offers,"Returning to the offers does not reroll")
-	await press(JOY_BUTTON_DPAD_RIGHT)
+	check(scene.reward_hub.page == 2 and scene.run.slot_history.is_empty(),"LB wraps directly to Lucky Slots")
+	var inventory: Array = scene.run.items.duplicate(true)
+	var sealed: Array = scene.run.chests.duplicate(true)
 	await press(JOY_BUTTON_A)
-	var receipt: Dictionary = scene.run.lucky_swap_preview()
-	check(receipt.used and receipt.received.kind == offers.offers[1].kind and scene.run.credits == credits-price-10,"One confirmed swap debits 10")
-	await press(JOY_BUTTON_Y)
-	check(scene.reward_hub.modules.selected_kind() == receipt.received.kind,"View the new effect directly")
+	check(scene.reward_hub.slots.busy() and scene.run.slot_history.size() == 1,"A sets the reels in motion and commits one result")
+	await create_timer(1.75).timeout
+	check(not scene.reward_hub.slots.busy() and scene.run.slot_history.size() == 1,"Waiting reveals one outcome with no automatic repeat")
+	if scene.run.slot_history.size() == 1:
+		var receipt: Dictionary = scene.run.slot_history[0]
+		check(receipt.reels.size() == 3 and receipt.cost == 10 and receipt.before == credits-price,"Three reels, one 10-credit purchase")
+		check(receipt.after == credits-price-10+receipt.credits and scene.run.credits == receipt.after,"The end balance includes the gross payout")
+		if not receipt.item.is_empty():
+			inventory.append(receipt.item)
+			await press(JOY_BUTTON_X)
+			check(scene.reward_hub.page == 1 and scene.reward_hub.modules.selected_kind() == receipt.item.kind,"Inspect the winning item directly from Slots")
+			await press(JOY_BUTTON_RIGHT_SHOULDER)
+		elif receipt.fragments > 0:
+			await press(JOY_BUTTON_X)
+			check(scene.reward_hub.page == 0,"Inspect the chests after winning fragments")
+			await press(JOY_BUTTON_LEFT_SHOULDER)
+		check(scene.reward_hub.page == 2 and scene.run.slot_history == [receipt],"Returning to Slots keeps the result without another purchase")
+		check(scene.run.items == inventory and scene.run.chests == sealed and scene.run.fragments == fragments-loot.cost+receipt.fragments,"Only the receipt's prizes enter the inventory")
 	var left: int = scene.run.credits
+	var saved_fragments: int = scene.run.fragments
 	var stored: Array = scene.run.items.duplicate(true)
 	var pending: Array = scene.run.chests.duplicate(true)
 	await press(JOY_BUTTON_Y)
-	check(scene.run.phase == "prep" and scene.run.board == prepared_board and not scene.run.bloom_used,"Rematch with fresh Bloom and same board")
-	check(scene.run.credits == left and scene.run.items == stored and scene.run.chests == pending and scene.run.passives.power == 1,"All earnings survive")
+	check(scene.run.phase == "prep" and scene.run.board == prepared_board and not scene.run.bloom_used,"Y rematches directly from Slots with fresh Bloom and the same board")
+	check(scene.run.credits == left and scene.run.fragments == saved_fragments and scene.run.items == stored and scene.run.chests == pending and scene.run.passives.power == 1,"All earnings survive")
 	await press(JOY_BUTTON_A)
 	check(scene.dock.tray_active() and scene.run.pinned_kind == kind and scene.dock.tray.selected_kind == kind,"Quick Tray opens on the pin")
 	await press(JOY_BUTTON_A)
@@ -294,7 +307,7 @@ func test_rematch(prepared_board: Array) -> void:
 	scene._show_result()
 	await frames()
 	check(scene._rewards_active() and not scene.reward_hub.rewards.is_empty(),"Auto-open reveals the actual batch on rematch")
-	check(not scene.run.lucky_swap_preview().used,"Next victory allows one new trade")
+	check(scene.run.slot_history.is_empty(),"The next victory starts a fresh set of spins")
 	await press(JOY_BUTTON_START)
 	await press(JOY_BUTTON_DPAD_DOWN)
 	await press(JOY_BUTTON_A)

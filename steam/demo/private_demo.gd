@@ -65,7 +65,7 @@ func _show_menu(initial: bool = false) -> void:
 	setup.add_theme_constant_override("separation",10)
 	setup.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	columns.add_child(setup)
-	setup.add_child(label("REWARDS    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
+	setup.add_child(label("LUCKY SLOTS    /    PRIVATE DEMO    /    %s" % ProjectSettings.get_setting("application/config/version"),14,MINT))
 	setup.add_child(label("Sudoku Defense",35,WHITE))
 	_trial_warning = label("",18,WHITE)
 	_trial_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

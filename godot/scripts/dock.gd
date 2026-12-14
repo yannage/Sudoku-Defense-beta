@@ -8,7 +8,7 @@ const StrategyFeedback = preload("res://scripts/strategy_feedback.gd")
 
 signal changed(result: Dictionary)
 signal closed()
-signal lucky_swap_requested()
+signal lucky_slots_requested()
 signal grid_requested()
 signal cell_requested(cell: int)
 signal item_armed(item_id: String)
@@ -1257,12 +1257,12 @@ func _camp_initial_focus() -> String:
 	if run.phase == "loot":
 		for kind in ["power", "salvage", "vitality"]:
 			if run.credits >= run.passive_cost(kind): return "passive:" + kind
-		return "camp:swap"
+		return "camp:slots"
 	return "close"
 
-func _preview_swap() -> void:
+func _open_slots() -> void:
 	if _opened and current_panel == "camp" and run.phase == "loot":
-		lucky_swap_requested.emit()
+		lucky_slots_requested.emit()
 
 func _camp_panel(content: VBoxContainer) -> void:
 	content.add_theme_constant_override("separation",8)
@@ -1273,26 +1273,36 @@ func _camp_panel(content: VBoxContainer) -> void:
 		_note(content,"Save credits for a run upgrade.",MUTED)
 	for kind in ["power","salvage","vitality"]:
 		_camp_choice(content,kind)
-	_section(content,"OPTIONAL","One per wave")
-	_camp_choice(content,"swap")
+	var spins := Loot.SLOT_LIMIT - int(run.slot_history.size())
+	var status := "%d spins per win" % Loot.SLOT_LIMIT
+	if run.phase == "loot":
+		status = "%d spins left" % spins
+		if spins == 1: status = "1 spin left"
+		elif spins == 0: status = "All spins used"
+	_section(content,"OPTIONAL",status)
+	_camp_choice(content,"slots")
 
 func _camp_choice(content: VBoxContainer, kind: String) -> void:
-	var swap := kind == "swap"
+	var slots := kind == "slots"
 	var level := int(run.passives.get(kind,0))
-	var value := Loot.SWAP_COST if swap else int(run.passive_cost(kind))
-	var enabled: bool = run.phase == "loot" and (swap or run.credits >= value)
-	var titles := {"power":"Root reactor","salvage":"Salvage","vitality":"Living core","swap":"Lucky Swap"}
+	var value := Loot.SLOT_COST if slots else int(run.passive_cost(kind))
+	var enabled: bool = run.phase == "loot" and (slots or run.credits >= value)
+	var titles := {"power":"Root reactor","salvage":"Salvage","vitality":"Living core","slots":"Lucky Slots"}
 	var effects := {
 		"power":"All towers · +%d%% → +%d%% base damage" % [level*9,(level+1)*9],
 		"salvage":"Better chests and more chances for extra fragments.",
 		"vitality":"Max core health %d → %d. Heal 4 now." % [run.max_health,run.max_health+4],
-		"swap":"Preview free · %d credits to exchange a spare" % value,
+		"slots":"%d credits per spin" % value,
 	}
-	var activate := _preview_swap if swap else _act.bind("buy_passive",[kind])
-	var choice := _button("",activate,false,not enabled,74 if not _portrait else 86,"camp:swap" if swap else "passive:"+kind)
+	if slots and run.phase == "loot":
+		if run.slot_history.size() == Loot.SLOT_LIMIT: effects.slots = "New spins after the next win."
+		elif run.credits < value: effects.slots += " · Need %d more" % (value-run.credits)
+	var activate := _open_slots if slots else _act.bind("buy_passive",[kind])
+	var choice := _button("",activate,false,not enabled,74 if not _portrait else 86,"camp:slots" if slots else "passive:"+kind)
 	choice.tooltip_text = str(titles[kind]) + " · " + str(effects[kind])
 	if not enabled:
 		choice.tooltip_text += "\nAvailable after the wave." if run.phase != "loot" else "\nNeed %d more credits." % [value-run.credits]
+	if slots: choice.accessibility_name = "View " + choice.tooltip_text
 	content.add_child(choice)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1318,10 +1328,13 @@ func _camp_choice(content: VBoxContainer, kind: String) -> void:
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation",4)
 	words.add_child(line)
-	var title := _label(titles[kind] if swap else "%s   Lv %d" % [titles[kind],level],14,TEXT)
+	var title := _label(titles[kind] if slots else "%s   Lv %d" % [titles[kind],level],14,TEXT)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	line.add_child(title)
-	line.add_child(_label("View  ›" if swap else "%d credits" % value,12,MINT if swap else GOLD if enabled else MUTED))
+	if slots:
+		line.add_child(_label("View  ›" if enabled else "After win",12,MINT if enabled else MUTED))
+	else:
+		line.add_child(_label("%d credits" % value,12,GOLD if enabled else MUTED))
 	var effect := _label(effects[kind],13,Color("b9d0d7") if enabled else MUTED)
 	effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	words.add_child(effect)
