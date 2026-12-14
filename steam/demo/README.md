@@ -6,7 +6,9 @@ The builder stages a temporary Godot project with the **Sudoku Defense Demo** us
 
 Upload `release/demo/Sudoku-Defense-Demo-Depot-5670271.zip` to depot **5670271** under demo App ID **5670270**. The root launch paths are `SudokuDefenseDemo.exe` (Windows) and `sudoku-defense-demo.x86_64` (Linux). Platform-specific ZIPs are alongside the combined depot.
 
-## Private Lucky Slots playtest · 0.5.3
+## Private Lucky Slots playtest · 0.5.4
+
+In Prepare or a paused battle, press **A** on a tower. Use **D-pad left/right** to choose a module, **A** to fit it and **LB/RB** to switch towers. **Up** selects fitted gear and **Down** returns to the cards. From the cards, **Down** opens Details.
 
 Read the [Lucky Slots controls and test sequence](../../docs/LUCKY_SLOTS_PRIVATE_053.md) for the victory screen, module grid, Quick Tray pins and Lucky Slots.
 

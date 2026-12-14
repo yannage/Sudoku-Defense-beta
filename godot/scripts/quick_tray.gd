@@ -199,6 +199,7 @@ func _sync() -> void:
 	details.tooltip_text = "Targeting, swaps and number upgrades"
 	action.set_meta("item_id",str(_tower.attachments[socket].id) if socket >= 0 else str(_first(selected_kind).get("id","")))
 	action.accessibility_name = _prompt()[0]
+	action.accessibility_description = _navigation_hint()
 	var incoming := _first(selected_kind)
 	var radius := 0.0
 	if socket == -1 and used < PAGE and selected_kind == "range" and not incoming.is_empty():
@@ -355,7 +356,7 @@ func _layout() -> void:
 	var count := mini(PAGE,_order.size()-_start)
 	var span := 102 if page_left.visible else (114 if _portrait else 118)
 	for i in PAGE:
-		_rect(modules[i],mid+(i-count*.5)*span+5,y+(197 if _portrait else 73),span-10,146)
+		_rect(modules[i],mid+(i-count*.5)*span+5,y+(197 if _portrait else 73),span-10,130)
 	_rect(action,mid-275,y+(124 if _portrait else 8),550,54)
 	for arrow in [page_left,page_right]:
 		_rect(arrow,mid+(-298 if arrow==page_left else 257),y+(222 if _portrait else 101),41,90)
@@ -430,6 +431,28 @@ func _small(b: Button, title: String) -> void:
 	_box(r,Color("234655") if b.is_hovered() else Color("102431f5"),MINT if b.is_hovered() else Color("49687a"),10)
 	_text(title,r.grow(-5),20 if _portrait else 18)
 
+func _navigation_hint() -> String:
+	var fitted: int = _tower.attachments.size()
+	if socket >= 0:
+		return "← →  Choose fitted module     ↓  Back" if fitted > 1 else "↓  Back to modules"
+	if fitted == PAGE or (_stacks.is_empty() and fitted > 0):
+		return "↑  Select a fitted module"
+	if _stacks.size() > 1 or (not _stacks.is_empty() and not _stacks.has(selected_kind)):
+		return "← →  Change module"
+	if _stacks.size() == 1:
+		return "↑  View fitted modules" if fitted and _portrait else ""
+	return ""
+
+func _draw_navigation(mid: float, y: float) -> void:
+	var hint := _navigation_hint()
+	if hint.is_empty(): return
+	var device := "D-pad" if dock.controller_mode else "Arrows"
+	var width := _heading.get_string_size(hint,HORIZONTAL_ALIGNMENT_LEFT,-1,20).x + 6
+	var badge := Rect2(mid-(width+97)*.5,y+4,84,28)
+	_box(badge,MINT,Color.TRANSPARENT,7,0)
+	_text(device,badge,18,INK)
+	_text(hint,Rect2(badge.end.x+13,y,width,36),20,TEXT)
+
 func _draw() -> void:
 	if not visible or _tower.is_empty() or not run.towers.has(cell): return
 	var w := size.x
@@ -447,7 +470,7 @@ func _draw() -> void:
 	draw_texture_rect(Icons.icon("credit"),Rect2(w-cw-76,16,42,42),false)
 	_text(cash,Rect2(w-cw-26,12,cw,50),34,TEXT,HORIZONTAL_ALIGNMENT_RIGHT)
 	_small(undo_button,_hints.X+"   Undo")
-	_small(details,"↓   Details")
+	_small(details,"Details" if socket >= 0 else "↓   Details")
 	_small(back,_hints.B+"   Back")
 	if _time > 0:
 		var max_width := minf(435, w-50) if _portrait else 455.0
@@ -473,7 +496,7 @@ func _draw() -> void:
 		_text("Tower %d" % num,Rect2(x0+16,y+34,192,43),31,TEXT,HORIZONTAL_ALIGNMENT_LEFT)
 		_text("R%d · C%d   /   Lv %d" % [cell/9+1,cell%9+1,stats.level],Rect2(x0+16,y+79,196,37),20,MUTED,HORIZONTAL_ALIGNMENT_LEFT)
 	if not _portrait and not _tower.attachments.is_empty():
-		var hint := "↓  Back to modules" if socket >= 0 else "↑  Fitted modules" if dock.controller_mode else "Click a module to return it"
+		var hint := "Fitted modules" if socket >= 0 else "↑  Fitted modules" if dock.controller_mode else "Click a module to return it"
 		_text(hint,Rect2(base+18,y+123,292,32),17,MINT if socket >= 0 else MUTED)
 	for i in PAGE:
 		var r := sockets[i].get_rect()
@@ -501,9 +524,10 @@ func _draw() -> void:
 	_small(page_left,"‹")
 	_small(page_right,"›")
 	if _order.is_empty():
-		_text("Tap a fitted module to move it." if not _tower.attachments.is_empty() else "Upgrade with credits, or switch towers.",Rect2(mid-272,pos.end.y+35,544,55),21,MUTED)
+		_text("Return a fitted module to reuse it." if not _tower.attachments.is_empty() else "Upgrade with credits, or switch towers.",Rect2(mid-272,pos.end.y+35,544,55),21,MUTED)
 	for i in PAGE:
 		if modules[i].visible: _card(i)
+	_draw_navigation(mid,y+(327 if _portrait else 204))
 	var up := upgrade.get_rect()
 	var paint := Color("324553") if upgrade.disabled else Color("ffd088") if upgrade.is_hovered() else GOLD
 	_box(Rect2(up.position+Vector2(0,4),up.size),Color("0a1422") if upgrade.disabled else Color("a56534"),Color.TRANSPARENT,14,0)
@@ -533,8 +557,8 @@ func _card(i: int) -> void:
 	if selected:
 		var tip := Vector2(r.get_center().x,r.position.y-6)
 		draw_colored_polygon(PackedVector2Array([tip+Vector2(-11,0),tip+Vector2(11,0),tip+Vector2(0,13)]),TEXT)
-	var side := minf(80,r.size.x-16)
-	draw_texture_rect(Icons.icon(kind),Rect2(r.get_center().x-side*.5,r.position.y+27,side,side),false,Color.WHITE if available else Color(1,1,1,.30))
+	var side := minf(68,r.size.x-16)
+	draw_texture_rect(Icons.icon(kind),Rect2(r.get_center().x-side*.5,r.position.y+25,side,side),false,Color.WHITE if available else Color(1,1,1,.30))
 	_text(NAMES[kind],Rect2(r.position.x+4,r.end.y-36,r.size.x-8,29),20,TEXT if available else MUTED)
 	var num := Rect2(r.end.x-40,r.position.y+6,33,21)
 	_box(num,Color("071621"),Color.TRANSPARENT,6,0)

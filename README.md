@@ -1,6 +1,8 @@
 # Sudoku Defense
 
-## Private demo development · 0.5.3
+## Private demo development · 0.5.4
+
+In Prepare or a paused battle, press **A** on a tower. Use **D-pad left/right** to choose a module, **A** to fit it and **LB/RB** to switch towers. **Up** selects fitted gear and **Down** returns to the cards. From the cards, **Down** opens Details.
 
 Work from `dev/bloom-siege-044` and the Godot project. See the [Lucky Slots playtest guide](docs/LUCKY_SLOTS_PRIVATE_053.md) for controls, verification and the private demo target. Check Steamworks for current branch assignments.
 

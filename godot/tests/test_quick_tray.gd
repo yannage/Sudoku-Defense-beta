@@ -115,6 +115,11 @@ func exercise() -> void:
 	check(scene.dock.tray_active() and t.cell == 32 and scene.world._tray.cell == 32,"Open on the selected tower")
 	check(not scene._board_hud.visible and not scene.dock._shell.visible,"No competing side sheet or HUD")
 	check(t.selected_kind == "frost" and r.items.size() == ids.size(),"No auto-spend on open")
+	check(scene.dock.controller_mode and t._navigation_hint()=="← →  Change module","Show D-pad directions before the first fit")
+	await press(JOY_BUTTON_DPAD_LEFT)
+	check(t.selected_kind=="rapid" and t.cell==32,"Left changes module on this tower")
+	await press(JOY_BUTTON_DPAD_RIGHT)
+	check(t.selected_kind=="frost" and t.cell==32,"Right returns to Frost")
 	var best_id: int = t._first("frost").id
 	for item in r.items:
 		if item.kind == "frost": check(item.power <= t._first("frost").power,"Best remaining copy first")
@@ -152,6 +157,7 @@ func exercise() -> void:
 	check(t.page_right.visible and t._start==5,"Navigate all nine kinds")
 	await press(JOY_BUTTON_A)
 	await press(JOY_BUTTON_DPAD_UP)
+	check(t._navigation_hint().contains("↓"),"Show the return direction on fitted gear")
 	check(t.socket==0 and t._prompt()[0].begins_with("Return"),"Up explicitly selects fitted equipment")
 	var before: int = r.items.size()
 	await press(JOY_BUTTON_A)
